@@ -1,7 +1,7 @@
 # Tests: what they check and why
 
-There are 123 tests. They run in about 5 seconds, with no API key, no internet and no model
-download. The one in [test_db.py](test_db.py) also needs a Postgres database; without one it is
+There are 135 tests. They run in about 5 seconds, with no API key, no internet and no model
+download. The 3 in [test_db.py](test_db.py) also need a Postgres database; without one they are
 skipped (CI starts one).
 
 ```bash
@@ -31,6 +31,9 @@ stand-ins:
   `ExplodingLLM` raises an error if it is called at all.
 - **The app without a browser.** Streamlit's `AppTest` runs the real app script. Tests type
   a question and read what appears on the page.
+- **The API without a server.** FastAPI's `TestClient` sends requests straight to the API
+  code. The `client` fixture in [conftest.py](conftest.py) sets it up with fake models and a
+  tiny index.
 
 ## The map
 
@@ -49,7 +52,7 @@ PDF pages ─► 1. clean ─► 2. find sections ─► 3. chunk + index ─►
 | 3. Chunking and the index | [test_chunk_index.py](test_chunk_index.py), [test_structured.py](test_structured.py) | 6 + 10 |
 | 4. Search | [test_retrieval.py](test_retrieval.py) | 22 |
 | 5. Answering | [test_graph.py](test_graph.py) | 31 |
-| 6. The app | [test_app.py](test_app.py), [test_limits.py](test_limits.py), [test_db.py](test_db.py) | 15 + 3 + 1 |
+| 6. The app | [test_app.py](test_app.py), [test_api.py](test_api.py), [test_limits.py](test_limits.py), [test_db.py](test_db.py) | 15 + 10 + 3 + 3 |
 | 7. Eval tools | [test_metrics.py](test_metrics.py), [test_judge.py](test_judge.py), [test_runs.py](test_runs.py) | 4 + 8 + 6 |
 
 Some counts are bigger than the number of test functions. A test marked
@@ -314,6 +317,25 @@ credit.
 - `test_dev_panel_only_in_dev_mode` (runs twice: on, off): the dev panel (timings, AI calls)
   would show to normal visitors, or be missing in dev mode.
 
+### The API ([test_api.py](test_api.py))
+
+**What it checks:** the HTTP API the Next.js page will call, with chats and limits in memory.
+
+- `test_config_gives_defaults_and_questions_left`: the page would not get the search
+  defaults, the index list or the visitor's questions left.
+- `test_answer_with_sources`: an answer would come back without its sources, citations, the
+  search settings it used or the questions left, or with the dev-mode details for a visitor.
+- `test_follow_up_and_reload_chat`: a follow-up would not use the chat so far, a reload would
+  not get the chat back in order (or not the same as it was first shown), or another chat
+  would see it.
+- `test_visitor_limit`: a visitor could ask more than their limit, the 429 would not say when
+  to try again, or the limit would block other visitors (told apart by `X-Forwarded-For`).
+- `test_ai_failure_is_a_plain_error_and_not_counted`: an AI failure would come back as a
+  stack trace instead of a plain message, or would use up one of the visitor's questions.
+- `test_bad_requests_are_rejected` (runs 4 times): a blank or too-long question, a malformed
+  thread id or an unknown search mode would reach the pipeline.
+- `test_unknown_index`: asking for an index that is not on disk would crash instead of a 404.
+
 ### Question limits ([test_limits.py](test_limits.py))
 
 The API account is shared by everyone. These limits stop strangers from using it up.
@@ -331,6 +353,11 @@ With `DATABASE_URL` set, chats are saved in Postgres, so a follow-up works after
 - `test_chat_survives_a_restart`: after a restart, the earlier turns would be lost (or their
   search results would not load back), a follow-up would not be rewritten with them, or
   another chat would see them.
+- `test_limits_shared_between_servers`: two servers (two Lambda instances) would each count
+  only their own questions, so a visitor would get the limit once per server. Or the window
+  would never pass, or one visitor's questions would count against another's limit.
+- `test_api_reloads_a_chat_from_postgres`: the API's whole path with Postgres. After a
+  restart, `GET /api/chat` would not return the chat, or the questions left would reset.
 
 ## 7. Eval tools
 

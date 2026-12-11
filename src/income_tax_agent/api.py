@@ -1,0 +1,256 @@
+"""HTTP API for the web page. The Next.js page calls it; later it runs on AWS Lambda.
+
+    GET  /api/config             search defaults, indexes, model, questions left
+    POST /api/ask                answer one question in a chat
+    GET  /api/chat/{thread_id}   every finished turn of a chat, to redraw it after a reload
+
+Run locally:  uv run uvicorn income_tax_agent.api:app --reload
+then try each endpoint at http://localhost:8000/docs.
+
+The page makes up each chat's thread id (a random UUID) and keeps it in the browser, so a
+reload finds the chat again. With DATABASE_URL set, chats and question limits are kept in
+Postgres, so every server process (each Lambda instance) sees the same ones. Without it,
+they are kept in this process's memory.
+"""
+
+import hashlib
+import logging
+import math
+import time
+from functools import cache
+from typing import Annotated, Literal
+
+from fastapi import FastAPI, HTTPException, Path, Request
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, StringConstraints
+
+from income_tax_agent.config import get_settings
+from income_tax_agent.graph.build import (
+    build_graph,
+    memory_checkpointer,
+    postgres_checkpointer,
+)
+from income_tax_agent.index import available_indexes, index_label
+from income_tax_agent.limits import PostgresQuestionLimits, QuestionLimits
+from income_tax_agent.llm import (
+    NotRetryable,
+    QuotaExhausted,
+    get_expand_llm,
+    get_llm,
+    record_llm_calls,
+)
+from income_tax_agent.retrieval.retriever import Retriever
+
+log = logging.getLogger(__name__)
+
+THREAD_ID = r"^[A-Za-z0-9-]{8,64}$"  # e.g. the browser's crypto.randomUUID()
+
+
+@cache
+def chat_memory():
+    """One store for all chats, each under its thread id."""
+    settings = get_settings()
+    return postgres_checkpointer(settings.database_url) if settings.database_url else memory_checkpointer()
+
+
+@cache
+def question_limits():
+    settings = get_settings()
+    args = (settings.max_questions_per_visitor, settings.max_questions_total, settings.question_window_hours * 3600)
+    # In Postgres they share the chat store's connections.
+    return PostgresQuestionLimits(chat_memory().conn, *args) if settings.database_url else QuestionLimits(*args)
+
+
+@cache
+def pipeline(index_name: str):
+    """The answer graph for one index and the answer model's name. Loaded on first use,
+    shared by all requests."""
+    settings = get_settings()
+    llm = get_llm(settings, cache=False)  # answers vary; a cached bad one would stick for everyone
+    graph = build_graph(Retriever(index_name, settings=settings), llm, get_expand_llm(settings),
+                        checkpointer=chat_memory())
+    return graph, llm.model_name
+
+
+def visitor_id(request: Request) -> str:
+    """A hash of the visitor's IP address (the limits store it, so not the IP itself). Behind a
+    proxy the connection comes from the proxy, which puts the visitor's IP first in
+    X-Forwarded-For. A client could fake that header; the cap for all visitors still holds."""
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    ip = forwarded or (request.client.host if request.client else "local")
+    return hashlib.sha256(ip.encode()).hexdigest()[:16]
+
+
+def wait_text(seconds: float) -> str:
+    hours, minutes = divmod(math.ceil(seconds / 60), 60)
+    return f"{hours} h {minutes} min" if hours else f"{minutes} min"
+
+
+def check_limits(visitor: str) -> int:
+    """Questions this visitor has left. Raises 429 when they or all visitors together have none."""
+    settings, limits = get_settings(), question_limits()
+    mine, everyone = limits.left(visitor)
+    if everyone <= 0:
+        raise HTTPException(429, "The demo has reached its question limit for now. Please try again later.")
+    if mine <= 0:
+        wait = limits.free_again_in(visitor)
+        raise HTTPException(
+            429,
+            f"This demo allows {settings.max_questions_per_visitor} questions per "
+            f"{settings.question_window_hours:g} hours. You can ask again in {wait_text(wait)}.",
+            headers={"Retry-After": str(math.ceil(wait))},
+        )
+    return mine
+
+
+def error_response(e: Exception) -> tuple[int, str]:
+    if isinstance(e, QuotaExhausted):
+        return 503, "The AI model's usage credit is used up. Please try again later."
+    if isinstance(e, NotRetryable):
+        return 502, f"The AI model rejected the request: {e}"
+    # Rate limits are retried with backoff first; if we still fail, the API is busy.
+    return 503, "The AI service is busy right now. Please try again in a minute."
+
+
+def turn(state: dict) -> dict:
+    """One finished question and its answer, as the page shows it."""
+    cited = set(state["citations"])
+    return {
+        "question": state["question"],
+        # Set when a follow-up was rewritten, so the reader sees what was actually searched.
+        "standalone_question": (
+            state["standalone_question"] if state["standalone_question"] != state["question"] else None
+        ),
+        "answer": state["answer"],
+        "refused": state["refused"],
+        "citations": state["citations"],
+        # Cited but not retrieved: a sign the model used outside knowledge.
+        "unsupported_citations": state["unsupported_citations"],
+        "extra_queries": state.get("queries", [])[1:],  # [0] is the question itself
+        "search": {key: state.get(key) for key in ("mode", "neighbours", "expand", "rerank")},
+        "sources": [
+            {
+                "sections": h.chunk.sections,
+                "section_titles": h.chunk.section_titles,
+                "pages": h.chunk.pages,
+                "text": h.chunk.text,
+                "cited": bool(cited & set(h.chunk.sections)),
+                "neighbour": h.neighbour_of is not None,
+            }
+            for h in state["hits"]
+        ],
+    }
+
+
+def debug_info(state: dict, steps: list[dict], calls: list[dict]) -> dict:
+    """Dev mode only: timings, LLM calls (with prompts) and the ranked search results."""
+    return {
+        "total_ms": sum(s["ms"] for s in steps),
+        "steps": steps,
+        "llm_calls": calls,
+        "errors": {k: state[k] for k in ("rewrite_error", "expand_error") if state.get(k)},
+        "hits": [
+            {"rank": h.rank, "score": round(h.score, 4), "chunk_id": h.chunk.chunk_id,
+             "neighbour_of": h.neighbour_of}
+            for h in state["hits"]
+        ],
+    }
+
+
+class AskRequest(BaseModel):
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    thread_id: str = Field(pattern=THREAD_ID)
+    # Search settings. Unset = the server's defaults (GET /api/config).
+    mode: Literal["dense", "bm25", "hybrid"] | None = None
+    neighbours: bool | None = None
+    expand: bool | None = None
+    rerank: bool | None = None
+    index: str | None = None
+
+
+app = FastAPI(title="Income-tax Act Q&A")
+if origins := [o.strip() for o in get_settings().cors_origins.split(",") if o.strip()]:
+    app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"])
+
+
+@app.get("/api/config")
+def config(request: Request) -> dict:
+    """What the page needs before the first question. Also loads the default index, so the
+    first question doesn't wait for it."""
+    settings = get_settings()
+    _, model = pipeline(settings.index_name)
+    return {
+        "model": model,
+        "dev_mode": settings.dev_mode,
+        "defaults": {
+            "mode": settings.answer_mode,
+            "neighbours": settings.answer_neighbours,
+            "expand": settings.expand_queries,
+            "rerank": settings.rerank,
+            "index": settings.index_name,
+        },
+        "indexes": [{"name": n, "label": index_label(n, settings)} for n in available_indexes(settings)],
+        "limits": {
+            "per_visitor": settings.max_questions_per_visitor,
+            "window_hours": settings.question_window_hours,
+            # None in dev mode: no limit.
+            "questions_left": None if settings.dev_mode else question_limits().left(visitor_id(request))[0],
+        },
+    }
+
+
+@app.post("/api/ask")
+def ask(body: AskRequest, request: Request) -> dict:
+    """Answer one question. Earlier turns of the same thread_id are used to read a follow-up."""
+    settings = get_settings()
+    index_name = body.index or settings.index_name
+    if index_name not in available_indexes(settings):
+        raise HTTPException(404, f"Unknown index: {index_name}")
+    visitor = None if settings.dev_mode else visitor_id(request)  # dev mode: no limit
+    left = check_limits(visitor) if visitor else None
+    graph, _ = pipeline(index_name)
+    inputs = {
+        "question": body.question,
+        "mode": body.mode or settings.answer_mode,
+        "k": settings.answer_k,
+        "neighbours": settings.answer_neighbours if body.neighbours is None else body.neighbours,
+        "expand": settings.expand_queries if body.expand is None else body.expand,
+        "rerank": settings.rerank if body.rerank is None else body.rerank,
+    }
+    config = {"configurable": {"thread_id": body.thread_id}}
+    steps, last = [], time.perf_counter()
+    try:
+        with record_llm_calls() as calls:
+            # "updates" yields once per finished step, so the time between yields is that step's.
+            for update in graph.stream(inputs, config, stream_mode="updates"):
+                step, now = next(iter(update)), time.perf_counter()
+                steps.append({"step": step, "ms": round((now - last) * 1000)})
+                last = now
+                for call in calls:
+                    call.setdefault("step", step)  # calls made since the previous step
+    except Exception as e:  # the AI service failed: say so plainly; the log has the details
+        log.exception("Answering failed")
+        status, detail = error_response(e)
+        raise HTTPException(status, detail) from e
+    state = graph.get_state(config).values
+    out = turn(state)
+    if settings.dev_mode:
+        out["debug"] = debug_info(state, steps, calls)
+    if visitor:  # count answered questions only
+        used = question_limits().record(visitor)
+        # For the owner, in the server log (CloudWatch on Lambda).
+        print(f"[usage] {used}/{settings.max_questions_total} questions in the last "
+              f"{settings.question_window_hours:g} hours (all visitors) · visitor {visitor[:8]}", flush=True)
+        out["questions_left"] = left - 1
+    return out
+
+
+@app.get("/api/chat/{thread_id}")
+def chat(thread_id: Annotated[str, Path(pattern=THREAD_ID)]) -> dict:
+    """Every finished turn of a chat, oldest first. An unknown thread_id gives no turns."""
+    graph, _ = pipeline(get_settings().index_name)  # any index's graph reads the same store
+    config = {"configurable": {"thread_id": thread_id}}
+    # The store keeps a snapshot after every step, newest first. A finished question's last
+    # snapshot has nothing left to run; a question that failed halfway has no such snapshot.
+    finished = [s.values for s in graph.get_state_history(config) if not s.next and "answer" in s.values]
+    return {"turns": [turn(values) for values in reversed(finished)]}

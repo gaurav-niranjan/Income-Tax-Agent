@@ -200,6 +200,28 @@ The app's index is in the repo, so you don't need the PDF to run it. The first s
 downloads the embedding model (~210 MB) and the reranker (~80 MB).
 You can also ask from the command line: `uv run python scripts/ask.py "What is the standard deduction?"`
 
+### The web API
+
+The coming Next.js page (to replace the Streamlit app) talks to an HTTP API,
+[api.py](src/income_tax_agent/api.py):
+
+```bash
+uv run uvicorn income_tax_agent.api:app --reload   # then open http://localhost:8000/docs
+```
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/config` | Search defaults, indexes, model name, questions left for this visitor |
+| `POST /api/ask` | Answers `{"question", "thread_id"}` (plus optional `mode`, `neighbours`, `expand`, `rerank`, `index`); returns the answer, its sources and citations |
+| `GET /api/chat/{thread_id}` | Every finished turn of a chat, oldest first, so the page can redraw it after a reload |
+
+The page makes up each chat's `thread_id` (a random UUID) and keeps it in the browser. With
+`DATABASE_URL` set, chats and question limits are kept in Postgres (table `questions_asked`),
+so every server process sees the same ones; that is what lets the API run on AWS Lambda.
+Errors come back as `{"detail": "..."}`: 422 for a bad request, 429 when a question limit is
+reached (with `Retry-After`), 502/503 when the AI service fails. `CORS_ORIGINS` lets a page
+on another origin (the Next.js dev server) call the API.
+
 ## Rebuild from the PDF
 
 Put the Act PDF in `data/raw/`. It is 118 MB, too big for Git. Then:
