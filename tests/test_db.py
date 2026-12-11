@@ -9,6 +9,7 @@ import time
 import uuid
 
 import pytest
+from helpers import answered
 
 from income_tax_agent import api
 from income_tax_agent.chats import PostgresChats, connect
@@ -84,8 +85,8 @@ def test_api_reloads_a_chat_from_postgres(client, monkeypatch):
         for f in (api.get_settings, *restart):
             f.cache_clear()
         body = {"thread_id": thread, "mode": "bm25"}
-        client.post("/api/ask", json={**body, "question": "health insurance deduction"})
-        left = client.post("/api/ask", json={**body, "question": "and the limit?"}).json()["questions_left"]
+        answered(client.post("/api/ask", json={**body, "question": "health insurance deduction"}))
+        left = answered(client.post("/api/ask", json={**body, "question": "and the limit?"}))["questions_left"]
         api.db().close()
         for f in restart:  # the "restart": new connections, nothing cached
             f.cache_clear()

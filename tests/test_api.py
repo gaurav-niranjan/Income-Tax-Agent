@@ -5,6 +5,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from helpers import answered, events
 
 from income_tax_agent import api
 from income_tax_agent.config import get_settings
@@ -26,8 +27,10 @@ def test_config_gives_defaults_and_questions_left(client):
 
 def test_answer_with_sources(client):
     r = ask(client, "health insurance premium deduction", uuid.uuid4().hex, mode="bm25")
-    assert r.status_code == 200
-    data = r.json()
+    # The steps stream as they finish, then the turn.
+    assert [e.get("step") for e in events(r) if e["type"] == "step"] == ["rewrite", "expand", "retrieve", "generate"]
+    assert events(r)[-1]["type"] == "done"
+    data = answered(r)
     assert data["answer"].startswith("Fake answer") and not data["refused"]
     assert data["citations"] and data["unsupported_citations"] == []
     assert any(s["cited"] for s in data["sources"])
@@ -40,7 +43,7 @@ def test_follow_up_and_reload_chat(client):
     thread, other = uuid.uuid4().hex, uuid.uuid4().hex
     ask(client, "health insurance deduction", thread)
     # FakeLLM's rewrite puts the previous question in front of the follow-up.
-    follow_up = ask(client, "and the limit?", thread).json()
+    follow_up = answered(ask(client, "and the limit?", thread))
     assert follow_up["standalone_question"] == "health insurance deduction and the limit?"
 
     turns = client.get(f"/api/chat/{thread}").json()["turns"]
@@ -53,7 +56,7 @@ def test_follow_up_and_reload_chat(client):
 def test_saved_record_is_small(client):
     """Only what can't be rebuilt is saved: sources as chunk ids, not their text."""
     thread = uuid.uuid4().hex
-    shown = ask(client, "health insurance deduction", thread).json()
+    shown = answered(ask(client, "health insurance deduction", thread))
     [saved] = api.chat_store().turns(thread)
     assert saved["sources"] and all(s.keys() == {"chunk_id", "cited", "neighbour"} for s in saved["sources"])
     assert {k: v for k, v in saved.items() if k != "sources"} == {
@@ -90,10 +93,31 @@ def test_ai_failure_is_a_plain_error_and_not_counted(client, monkeypatch):
         raise QuotaExhausted("no credit")
 
     monkeypatch.setattr(FakeLLM, "complete", fail)
-    r = ask(client, "health insurance", uuid.uuid4().hex, expand=False)
-    assert r.status_code == 503
-    assert "credit is used up" in r.json()["detail"]
+    thread = uuid.uuid4().hex
+    r = ask(client, "health insurance", thread, expand=False)
+    # The reply had started streaming, so the failure is its last event, not an HTTP status.
+    last = events(r)[-1]
+    assert last["type"] == "error" and last["status"] == 503 and "credit is used up" in last["detail"]
     assert client.get("/api/config").json()["limits"]["questions_left"] == 2
+    assert client.get(f"/api/chat/{thread}").json() == {"turns": []}  # nothing saved
+
+
+def test_answer_tokens_stream_as_written(client, monkeypatch):
+    """The answer's tokens arrive one by one, from a LangChain chat model as the real one is."""
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage
+
+    class ChatModelLLM(FakeLLM):  # FakeLLM's replies, through a chat model that streams words
+        def complete(self, system, user):
+            model = GenericFakeChatModel(messages=iter([AIMessage(self._reply(user))]))
+            return model.invoke([("system", system), ("human", user)]).text
+
+    monkeypatch.setattr(api, "get_llm", lambda *args, **kwargs: ChatModelLLM())
+    evs = events(ask(client, "health insurance premium deduction", uuid.uuid4().hex, expand=False))
+    tokens = [e["text"] for e in evs if e["type"] == "token"]
+    assert len(tokens) > 3 and "".join(tokens) == evs[-1]["turn"]["answer"]
+    kinds = [e["type"] for e in evs]
+    assert kinds.index("token") > kinds.index("step") and kinds[-1] == "done"
 
 
 @pytest.mark.parametrize("body", [

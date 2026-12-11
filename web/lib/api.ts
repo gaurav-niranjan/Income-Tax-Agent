@@ -90,11 +90,45 @@ async function sha256(text: string): Promise<string> {
   return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function ask(body: Search & { question: string; thread_id: string }) {
+/** What the page hears while an answer is worked out (see POST /api/ask in api.py). */
+export type AskEvents = {
+  onStep: (step: string) => void; // a step finished: rewrite, expand, retrieve, generate, not_found
+  onToken: (text: string) => void; // a piece of the answer, as the model writes it
+};
+
+/** Ask a question. The answer streams back as one JSON event per line; resolves with the
+ * finished turn. */
+export async function ask(body: Search & { question: string; thread_id: string }, on: AskEvents) {
   const json = JSON.stringify(body);
-  return call<Turn>("/api/ask", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-amz-content-sha256": await sha256(json) },
-    body: json,
-  });
+  let res: Response;
+  try {
+    res = await fetch(BASE + "/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-amz-content-sha256": await sha256(json) },
+      body: json,
+    });
+  } catch {
+    throw new ApiError("Could not reach the server, or it failed. Please try again in a minute.");
+  }
+  if (!res.ok || !res.body) {
+    // Refused before answering (question limit, bad request): a plain JSON error.
+    const err = await res.json().catch(() => null);
+    throw new ApiError(typeof err?.detail === "string" ? err.detail : `The server answered ${res.status}.`);
+  }
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read().catch(() => ({ value: undefined, done: true }));
+    buffer += value ?? "";
+    const lines = buffer.split("\n");
+    buffer = done ? "" : lines.pop()!; // keep a line that hasn't fully arrived
+    for (const line of lines.filter(Boolean)) {
+      const event = JSON.parse(line);
+      if (event.type === "step") on.onStep(event.step);
+      else if (event.type === "token") on.onToken(event.text);
+      else if (event.type === "done") return event.turn as Turn;
+      else if (event.type === "error") throw new ApiError(event.detail);
+    }
+    if (done) throw new ApiError("The answer was cut off. Please try again.");
+  }
 }

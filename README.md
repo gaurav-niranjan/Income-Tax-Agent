@@ -231,7 +231,7 @@ uv run uvicorn income_tax_agent.api:app --reload   # then open http://localhost:
 | Endpoint | What it does |
 |---|---|
 | `GET /api/config` | Search defaults, indexes, model name, questions left for this visitor |
-| `POST /api/ask` | Answers `{"question", "thread_id"}` (plus optional `mode`, `neighbours`, `expand`, `rerank`, `index`); returns the answer, its sources and citations |
+| `POST /api/ask` | Answers `{"question", "thread_id"}` (plus optional `mode`, `neighbours`, `expand`, `rerank`, `index`). Streams one JSON event per line: each finished step, the answer's tokens as the model writes them, then the finished turn with its sources and citations |
 | `GET /api/chat/{thread_id}` | Every finished turn of a chat, oldest first, so the page can redraw it after a reload |
 
 The page makes up each chat's `thread_id` (a random UUID) and keeps it in the browser. With

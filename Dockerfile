@@ -34,7 +34,10 @@ ENV HF_HUB_OFFLINE=1 \
     HOME=/tmp \
     CORS_ORIGINS="" \
     AWS_LWA_PORT=8000 \
-    AWS_LWA_ASYNC_INIT=true
+    AWS_LWA_ASYNC_INIT=true \
+    AWS_LWA_INVOKE_MODE=response_stream
+# AWS_LWA_INVOKE_MODE: answers stream as they're written. The Function URL's invoke mode
+# must match: RESPONSE_STREAM (docs/deploy-aws.md, step 2).
 # AWS_LWA_ASYNC_INIT: a cold start's imports can take longer than Lambda's 10 s init limit
 # (it reads the image's files on demand). The adapter then finishes starting during the first
 # request instead of Lambda failing the init and starting over.

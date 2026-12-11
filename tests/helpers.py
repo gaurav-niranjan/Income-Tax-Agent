@@ -11,3 +11,17 @@ def make_page(page_no: int, body: str, i: int = 1, n: int = 1) -> dict:
         f"www.incometaxindia.gov.in Page {i} of {n}"
     )
     return {"page": page_no, "text": text}
+
+
+def events(response) -> list[dict]:
+    """A streamed POST /api/ask reply: one JSON event per line."""
+    import json
+
+    return [json.loads(line) for line in response.text.splitlines() if line]
+
+
+def answered(response) -> dict:
+    """The finished turn of a streamed POST /api/ask reply."""
+    assert response.status_code == 200, response.text
+    [done] = [e for e in events(response) if e["type"] == "done"]
+    return done["turn"]

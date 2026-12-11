@@ -1,7 +1,7 @@
 """HTTP API for the web page. The Next.js page calls it; later it runs on AWS Lambda.
 
     GET  /api/config             search defaults, indexes, model, questions left
-    POST /api/ask                answer one question in a chat
+    POST /api/ask                answer one question in a chat, streamed (see ask())
     GET  /api/chat/{thread_id}   every finished turn of a chat, to redraw it after a reload
 
 Run locally:  uv run uvicorn income_tax_agent.api:app --reload
@@ -15,8 +15,10 @@ they are kept in this process's memory. A chat is saved as one small record per 
 """
 
 import hashlib
+import json
 import logging
 import math
+import queue
 import threading
 import time
 from functools import cache, wraps
@@ -24,6 +26,7 @@ from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Path, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from income_tax_agent.chats import MemoryChats, PostgresChats, connect
@@ -242,8 +245,20 @@ def config(request: Request) -> dict:
 
 
 @app.post("/api/ask")
-def ask(body: AskRequest, request: Request) -> dict:
-    """Answer one question. Earlier turns of the same thread_id are used to read a follow-up."""
+def ask(body: AskRequest, request: Request) -> StreamingResponse:
+    """Answer one question. Earlier turns of the same thread_id are used to read a follow-up.
+
+    Problems found before answering (bad index, question limit) are ordinary HTTP errors.
+    Then the reply streams, one JSON object per line, as the answer is worked out:
+
+        {"type": "step", "step": "rewrite"}    a step finished: rewrite, expand, retrieve, ...
+        {"type": "token", "text": "Under"}     a piece of the answer, as the model writes it
+        {"type": "done", "turn": {...}}        the finished turn, as GET /api/chat shows it
+        {"type": "error", "detail": "..."}     the AI service failed; nothing was saved
+
+    The streamed tokens are the model's raw text. The turn in "done" is the cleaned answer
+    (excerpt references removed), which replaces them.
+    """
     settings = get_settings()
     index_name = body.index or settings.index_name
     if index_name not in available_indexes(settings):
@@ -263,36 +278,62 @@ def ask(body: AskRequest, request: Request) -> dict:
         "expand": settings.expand_queries if body.expand is None else body.expand,
         "rerank": settings.rerank if body.rerank is None else body.rerank,
     }
+    # The answer is worked out in its own thread, which puts events on this queue. The LLM call
+    # log (record_llm_calls) needs one thread for the whole run, and a reader who leaves early
+    # doesn't stop it: the answer is still saved and counted.
+    events: queue.Queue = queue.Queue()
+    threading.Thread(target=answer, args=(graph, inputs, body.thread_id, index_name, visitor, left, events),
+                     daemon=True).start()
+
+    def lines():
+        while (event := events.get()) is not None:
+            yield json.dumps(event, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+
+def answer(graph, inputs: dict, thread_id: str, index_name: str, visitor: str | None, left: int | None,
+           events: queue.Queue) -> None:
+    """Run the graph, put its events on the queue, save the turn. Ends with None."""
+    settings = get_settings()
     steps, last, state = [], time.perf_counter(), {}
     try:
         with record_llm_calls() as calls:
-            # "values" yields the whole state after each step: the last one is the result.
-            # "updates" yields once per finished step, so the time between yields is that step's.
-            for mode, chunk in graph.stream(inputs, stream_mode=["values", "updates"]):
+            # "values": the whole state after each step; the last one is the result.
+            # "updates": once per finished step, so the time between them is that step's.
+            # "messages": the tokens of every LangChain model call; only the answer's are sent.
+            for mode, chunk in graph.stream(inputs, stream_mode=["values", "updates", "messages"]):
                 if mode == "values":
                     state = chunk
-                    continue
-                step, now = next(iter(chunk)), time.perf_counter()
-                steps.append({"step": step, "ms": round((now - last) * 1000)})
-                last = now
-                for call in calls:
-                    call.setdefault("step", step)  # calls made since the previous step
+                elif mode == "messages":
+                    token, meta = chunk
+                    if meta.get("langgraph_node") == "generate" and token.text:
+                        events.put({"type": "token", "text": token.text})
+                else:
+                    step, now = next(iter(chunk)), time.perf_counter()
+                    steps.append({"step": step, "ms": round((now - last) * 1000)})
+                    last = now
+                    for call in calls:
+                        call.setdefault("step", step)  # calls made since the previous step
+                    events.put({"type": "step", "step": step})
+        rec = record(state, index_name)
+        chat_store().add(thread_id, rec)
+        out = shown(rec)
+        if settings.dev_mode:
+            out["debug"] = debug_info(state, steps, calls)
+        if visitor:  # count answered questions only
+            used = question_limits().record(visitor)
+            # For the owner, in the server log (CloudWatch on Lambda).
+            print(f"[usage] {used}/{settings.max_questions_total} questions in the last "
+                  f"{settings.question_window_hours:g} hours (all visitors) · visitor {visitor[:8]}", flush=True)
+            out["questions_left"] = left - 1
+        events.put({"type": "done", "turn": out})
     except Exception as e:  # the AI service failed: say so plainly; the log has the details
         log.exception("Answering failed")
         status, detail = error_response(e)
-        raise HTTPException(status, detail) from e
-    rec = record(state, index_name)
-    chats.add(body.thread_id, rec)
-    out = shown(rec)
-    if settings.dev_mode:
-        out["debug"] = debug_info(state, steps, calls)
-    if visitor:  # count answered questions only
-        used = question_limits().record(visitor)
-        # For the owner, in the server log (CloudWatch on Lambda).
-        print(f"[usage] {used}/{settings.max_questions_total} questions in the last "
-              f"{settings.question_window_hours:g} hours (all visitors) · visitor {visitor[:8]}", flush=True)
-        out["questions_left"] = left - 1
-    return out
+        events.put({"type": "error", "status": status, "detail": detail})
+    finally:
+        events.put(None)
 
 
 @app.get("/api/chat/{thread_id}")

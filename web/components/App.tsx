@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { PendingTurn, type Pending } from "@/components/PendingTurn";
 import { Sources } from "@/components/Sources";
 import { TurnView } from "@/components/TurnView";
 import { ask, getChat, getConfig, type Config, type Mode, type Search, type Turn } from "@/lib/api";
@@ -53,7 +54,7 @@ export default function App() {
   const [left, setLeft] = useState<number | null>(null); // questions left; null = no limit
   const [turns, setTurns] = useState<Turn[] | null>(null); // null until the chat has loaded
   const [picked, setPicked] = useState<number | null>(null); // whose sources to show; null = the latest
-  const [pending, setPending] = useState<string | null>(null); // the question being answered
+  const [pending, setPending] = useState<Pending | null>(null); // the question being answered
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState("");
   const end = useRef<HTMLDivElement>(null);
@@ -87,11 +88,14 @@ export default function App() {
   async function send(question: string) {
     question = question.trim();
     if (!question || !ready) return;
-    setPending(question);
+    setPending({ question, search, step: null, text: "" });
     setError(null);
     setText("");
     try {
-      const turn = await ask({ ...search, question, thread_id: threadId });
+      const turn = await ask({ ...search, question, thread_id: threadId }, {
+        onStep: (step) => setPending((p) => p && { ...p, step }),
+        onToken: (text) => setPending((p) => p && { ...p, text: p.text + text }),
+      });
       setTurns([...done, turn]);
       setPicked(null); // a new answer becomes the focused one
       if (turn.questions_left !== undefined) setLeft(turn.questions_left);
@@ -185,16 +189,7 @@ export default function App() {
             {done.map((t, i) => (
               <TurnView key={i} n={i + 1} turn={t} focused={i === focused} onSources={() => setPicked(i)} />
             ))}
-            {pending && (
-              <article className="turn">
-                <span className="n">{done.length + 1}</span>
-                <h3>{pending}</h3>
-                <p className="caption loading">
-                  Searching the Act and writing an answer
-                  {search?.rerank && " (reranking is on: allow 15–20 seconds more)"}
-                </p>
-              </article>
-            )}
+            {pending && <PendingTurn n={done.length + 1} pending={pending} />}
             {!config && !error && <p className="caption loading">Loading the Act</p>}
             {config && turns && !done.length && !pending && (
               <p className="caption">Ask a question about the Income-tax Act, 2025. The answer cites the sections it uses.</p>
