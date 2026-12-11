@@ -1,0 +1,90 @@
+// Calls the Python API (src/income_tax_agent/api.py). In development this page runs on
+// localhost:3000 and the API on localhost:8000. In production both sit behind one domain
+// (CloudFront), so the paths are relative. NEXT_PUBLIC_API_URL overrides both.
+const BASE =
+  process.env.NEXT_PUBLIC_API_URL ?? (process.env.NODE_ENV === "development" ? "http://localhost:8000" : "");
+
+export type Mode = "dense" | "bm25" | "hybrid";
+export type Search = { mode: Mode; neighbours: boolean; expand: boolean; rerank: boolean; index: string };
+
+export type Config = {
+  model: string;
+  dev_mode: boolean;
+  defaults: Search;
+  indexes: { name: string; label: string }[];
+  limits: { per_visitor: number; window_hours: number; questions_left: number | null };
+};
+
+export type Source = {
+  sections: string[];
+  section_titles: string[];
+  pages: number[];
+  text: string;
+  cited: boolean;
+  neighbour: boolean; // added for context: the text just before or after a match
+};
+
+export type LlmCall = {
+  step: string;
+  model: string;
+  cached: boolean;
+  ms: number;
+  usage: Record<string, number> | null;
+  system: string;
+  user: string;
+  reply: string;
+};
+
+export type Debug = {
+  total_ms: number;
+  steps: { step: string; ms: number }[];
+  llm_calls: LlmCall[];
+  errors: Record<string, string>;
+  hits: { rank: number; score: number; chunk_id: string; neighbour_of: string | null }[];
+};
+
+export type Turn = {
+  question: string;
+  standalone_question: string | null; // what a follow-up was searched as
+  answer: string;
+  refused: boolean;
+  citations: string[];
+  unsupported_citations: string[];
+  extra_queries: string[];
+  search: Omit<Search, "index">;
+  sources: Source[];
+  debug?: Debug; // dev mode only
+  questions_left?: number; // only in the answer to a new question
+};
+
+/** An error to show as is: the API's own message, or a plain one. */
+export class ApiError extends Error {}
+
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(BASE + path, init);
+  } catch {
+    // No answer at all. Locally this is also how a server crash looks: its error reply lacks
+    // the CORS headers, so the browser hides it. The API's log has the details.
+    throw new ApiError("Could not reach the server, or it failed. Please try again in a minute.");
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    // The API's errors carry a plain message; a 422's detail is a list of field errors.
+    throw new ApiError(typeof body?.detail === "string" ? body.detail : `The server answered ${res.status}.`);
+  }
+  return body as T;
+}
+
+export const getConfig = () => call<Config>("/api/config");
+
+export const getChat = (threadId: string) =>
+  call<{ turns: Turn[] }>(`/api/chat/${encodeURIComponent(threadId)}`).then((r) => r.turns);
+
+export const ask = (body: Search & { question: string; thread_id: string }) =>
+  call<Turn>("/api/ask", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });

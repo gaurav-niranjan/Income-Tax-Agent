@@ -2,9 +2,12 @@
 The `client` fixture is in conftest.py; test_db.py runs it with Postgres."""
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from income_tax_agent import api
+from income_tax_agent.config import get_settings
 from income_tax_agent.llm import FakeLLM, QuotaExhausted
 
 
@@ -83,3 +86,11 @@ def test_bad_requests_are_rejected(client, body):
 
 def test_unknown_index(client):
     assert ask(client, "tax", uuid.uuid4().hex, index="nope").status_code == 404
+
+
+def test_requests_arriving_together_build_the_pipeline_once(client):
+    """The page loads with two requests at once. Both used to open the same Chroma index at the
+    same time, which made Chroma fail (500)."""
+    with ThreadPoolExecutor(8) as pool:
+        built = list(pool.map(lambda _: api.pipeline(get_settings().index_name), range(8)))
+    assert all(b is built[0] for b in built)

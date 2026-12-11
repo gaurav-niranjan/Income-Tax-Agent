@@ -1,6 +1,6 @@
 # Tests: what they check and why
 
-There are 135 tests. They run in about 5 seconds, with no API key, no internet and no model
+There are 136 tests. They run in about 5 seconds, with no API key, no internet and no model
 download. The 3 in [test_db.py](test_db.py) also need a Postgres database; without one they are
 skipped (CI starts one).
 
@@ -52,7 +52,7 @@ PDF pages ─► 1. clean ─► 2. find sections ─► 3. chunk + index ─►
 | 3. Chunking and the index | [test_chunk_index.py](test_chunk_index.py), [test_structured.py](test_structured.py) | 6 + 10 |
 | 4. Search | [test_retrieval.py](test_retrieval.py) | 22 |
 | 5. Answering | [test_graph.py](test_graph.py) | 31 |
-| 6. The app | [test_app.py](test_app.py), [test_api.py](test_api.py), [test_limits.py](test_limits.py), [test_db.py](test_db.py) | 15 + 10 + 3 + 3 |
+| 6. The app | [test_app.py](test_app.py), [test_api.py](test_api.py), [test_limits.py](test_limits.py), [test_db.py](test_db.py) | 15 + 11 + 3 + 3 |
 | 7. Eval tools | [test_metrics.py](test_metrics.py), [test_judge.py](test_judge.py), [test_runs.py](test_runs.py) | 4 + 8 + 6 |
 
 Some counts are bigger than the number of test functions. A test marked
@@ -335,6 +335,9 @@ credit.
 - `test_bad_requests_are_rejected` (runs 4 times): a blank or too-long question, a malformed
   thread id or an unknown search mode would reach the pipeline.
 - `test_unknown_index`: asking for an index that is not on disk would crash instead of a 404.
+- `test_requests_arriving_together_build_the_pipeline_once`: the page loads with two
+  requests at once. Both would open the same search index at the same time, which made
+  Chroma fail and both requests return a 500. This was a real bug.
 
 ### Question limits ([test_limits.py](test_limits.py))
 

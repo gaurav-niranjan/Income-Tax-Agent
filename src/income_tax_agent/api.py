@@ -16,8 +16,9 @@ they are kept in this process's memory.
 import hashlib
 import logging
 import math
+import threading
 import time
-from functools import cache
+from functools import cache, wraps
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Path, Request
@@ -45,15 +46,32 @@ log = logging.getLogger(__name__)
 
 THREAD_ID = r"^[A-Za-z0-9-]{8,64}$"  # e.g. the browser's crypto.randomUUID()
 
+_build_lock = threading.RLock()
 
-@cache
+
+def shared(f):
+    """Build once, then reuse, also when requests arrive together. Requests run in threads and
+    functools.cache alone lets two of them build at the same time: the page loads with two
+    requests at once, and two threads opening the same Chroma index made Chroma fail."""
+    cached = cache(f)
+
+    @wraps(f)
+    def get(*args):
+        with _build_lock:  # re-entrant: pipeline() calls chat_memory()
+            return cached(*args)
+
+    get.cache_clear = cached.cache_clear  # for tests
+    return get
+
+
+@shared
 def chat_memory():
     """One store for all chats, each under its thread id."""
     settings = get_settings()
     return postgres_checkpointer(settings.database_url) if settings.database_url else memory_checkpointer()
 
 
-@cache
+@shared
 def question_limits():
     settings = get_settings()
     args = (settings.max_questions_per_visitor, settings.max_questions_total, settings.question_window_hours * 3600)
@@ -61,7 +79,7 @@ def question_limits():
     return PostgresQuestionLimits(chat_memory().conn, *args) if settings.database_url else QuestionLimits(*args)
 
 
-@cache
+@shared
 def pipeline(index_name: str):
     """The answer graph for one index and the answer model's name. Loaded on first use,
     shared by all requests."""

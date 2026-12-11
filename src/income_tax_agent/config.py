@@ -123,10 +123,11 @@ class Settings(BaseSettings):
     # Where chats are saved (LangGraph's PostgresSaver), e.g. Neon's pooled connection string.
     # Empty = in memory, lost on restart.
     database_url: str = ""
-    # Web pages on other origins that may call the API (api.py), comma-separated, e.g. the
-    # Next.js dev server "http://localhost:3000". Empty = none: in production the page and the
-    # API share one domain (CloudFront), so the browser needs no permission.
-    cors_origins: str = ""
+    # Web pages on other origins that may call the API (api.py), comma-separated. The default
+    # is the Next.js dev server, so a local run works as is. In production the page and the API
+    # share one domain (CloudFront) and need no permission; allowing localhost is harmless there,
+    # since the API uses no cookies or logins. Empty = none.
+    cors_origins: str = "http://localhost:3000"
     # Shows timings, token counts, cache hits, prompts and memory under each answer.
     # For local testing only: set DEV_MODE=1 in .env, never in Streamlit Cloud's Secrets.
     dev_mode: bool = False

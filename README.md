@@ -200,10 +200,23 @@ The app's index is in the repo, so you don't need the PDF to run it. The first s
 downloads the embedding model (~210 MB) and the reranker (~80 MB).
 You can also ask from the command line: `uv run python scripts/ask.py "What is the standard deduction?"`
 
+### The Next.js page
+
+The new web page ([web/](web/)) will replace the Streamlit app once it is deployed on AWS.
+It needs Node.js 20.9 or later. Run the API and the page side by side:
+
+```bash
+uv run uvicorn income_tax_agent.api:app --reload   # the API, on port 8000
+cd web && npm install && npm run dev               # the page, on http://localhost:3000
+```
+
+The API lets the page on localhost:3000 call it (`CORS_ORIGINS`, see `.env.example`). The page
+keeps the chat's id in the browser, so a reload brings the chat back; "New chat" starts
+another. `npm run build` writes the static site to `web/out/`, the files that go to S3.
+
 ### The web API
 
-The coming Next.js page (to replace the Streamlit app) talks to an HTTP API,
-[api.py](src/income_tax_agent/api.py):
+The page talks to an HTTP API, [api.py](src/income_tax_agent/api.py):
 
 ```bash
 uv run uvicorn income_tax_agent.api:app --reload   # then open http://localhost:8000/docs
@@ -219,8 +232,8 @@ The page makes up each chat's `thread_id` (a random UUID) and keeps it in the br
 `DATABASE_URL` set, chats and question limits are kept in Postgres (table `questions_asked`),
 so every server process sees the same ones; that is what lets the API run on AWS Lambda.
 Errors come back as `{"detail": "..."}`: 422 for a bad request, 429 when a question limit is
-reached (with `Retry-After`), 502/503 when the AI service fails. `CORS_ORIGINS` lets a page
-on another origin (the Next.js dev server) call the API.
+reached (with `Retry-After`), 502/503 when the AI service fails. `CORS_ORIGINS` lists the pages
+on other origins that may call the API; by default the Next.js dev server.
 
 ## Rebuild from the PDF
 
