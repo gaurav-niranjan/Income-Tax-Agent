@@ -101,11 +101,15 @@ def index_chunks(index_name: str) -> dict:
 
 
 def visitor_id(request: Request) -> str:
-    """A hash of the visitor's IP address (the limits store it, so not the IP itself). Behind a
-    proxy the connection comes from the proxy, which puts the visitor's IP first in
-    X-Forwarded-For. A client could fake that header; the cap for all visitors still holds."""
+    """A hash of the visitor's IP address (the limits store it, so not the IP itself).
+
+    On AWS, CloudFront puts the IP it saw in CloudFront-Viewer-Address ("ip:port"); only
+    CloudFront can reach the API there, so that header can be trusted. Elsewhere, behind some
+    other proxy, the first X-Forwarded-For entry, which a client could fake; the cap for all
+    visitors still holds. Locally, the connection's address."""
+    viewer = request.headers.get("cloudfront-viewer-address", "").rpartition(":")[0]  # IPv6 has colons too
     forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    ip = forwarded or (request.client.host if request.client else "local")
+    ip = viewer or forwarded or (request.client.host if request.client else "local")
     return hashlib.sha256(ip.encode()).hexdigest()[:16]
 
 
@@ -206,7 +210,9 @@ class AskRequest(BaseModel):
 
 app = FastAPI(title="Income-tax Act Q&A")
 if origins := [o.strip() for o in get_settings().cors_origins.split(",") if o.strip()]:
-    app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"])
+    # x-amz-content-sha256: the page sends it for CloudFront (web/lib/api.ts).
+    app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"],
+                       allow_headers=["content-type", "x-amz-content-sha256"])
 
 
 @app.get("/api/config")

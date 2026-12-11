@@ -1,6 +1,6 @@
 # Tests: what they check and why
 
-There are 137 tests. They run in about 5 seconds, with no API key, no internet and no model
+There are 138 tests. They run in about 5 seconds, with no API key, no internet and no model
 download. The 3 in [test_db.py](test_db.py) also need a Postgres database; without one they are
 skipped (CI starts one).
 
@@ -52,7 +52,7 @@ PDF pages ─► 1. clean ─► 2. find sections ─► 3. chunk + index ─►
 | 3. Chunking and the index | [test_chunk_index.py](test_chunk_index.py), [test_structured.py](test_structured.py) | 6 + 10 |
 | 4. Search | [test_retrieval.py](test_retrieval.py) | 22 |
 | 5. Answering | [test_graph.py](test_graph.py) | 31 |
-| 6. The app | [test_app.py](test_app.py), [test_api.py](test_api.py), [test_limits.py](test_limits.py), [test_db.py](test_db.py) | 15 + 12 + 3 + 3 |
+| 6. The app | [test_app.py](test_app.py), [test_api.py](test_api.py), [test_limits.py](test_limits.py), [test_db.py](test_db.py) | 15 + 13 + 3 + 3 |
 | 7. Eval tools | [test_metrics.py](test_metrics.py), [test_judge.py](test_judge.py), [test_runs.py](test_runs.py) | 4 + 8 + 6 |
 
 Some counts are bigger than the number of test functions. A test marked
@@ -330,6 +330,9 @@ credit.
   text filled in from the index), or another chat would see it.
 - `test_visitor_limit`: a visitor could ask more than their limit, the 429 would not say when
   to try again, or the limit would block other visitors (told apart by `X-Forwarded-For`).
+- `test_visitor_ip_from_cloudfront`: on AWS, the question limit would count visitors by the
+  `X-Forwarded-For` header, which a visitor can fake, instead of CloudFront's
+  `CloudFront-Viewer-Address`; or a visitor would count twice because their port changed.
 - `test_ai_failure_is_a_plain_error_and_not_counted`: an AI failure would come back as a
   stack trace instead of a plain message, or would use up one of the visitor's questions.
 - `test_bad_requests_are_rejected` (runs 4 times): a blank or too-long question, a malformed

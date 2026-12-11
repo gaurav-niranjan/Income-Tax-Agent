@@ -218,6 +218,8 @@ The API lets the page on localhost:3000 call it (`CORS_ORIGINS`, see `.env.examp
 keeps the chat's id in the browser, so a reload brings the chat back; "New chat" starts
 another. `npm run build` writes the static site to `web/out/`, the files that go to S3.
 
+Deploying to AWS (S3, CloudFront, Lambda): [docs/deploy-aws.md](docs/deploy-aws.md).
+
 ### The web API
 
 The page talks to an HTTP API, [api.py](src/income_tax_agent/api.py):

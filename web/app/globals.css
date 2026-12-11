@@ -103,6 +103,9 @@ button.primary { background: var(--ink); border-color: var(--ink); color: #fff; 
 .toggle input:checked { background: var(--ink); }
 .toggle input:checked::after { left: 16px; }
 .pick { display: grid; gap: 4px; font-size: 13px; }
+/* Why reranking is slow: under its switch (indented to the label) and by the question box. */
+.note { margin: 4px 0 0 38px; font-size: 12px; line-height: 1.45; }
+.slow { color: var(--warn); }
 select { width: 100%; padding: 5px 6px; border: 1px solid var(--hair); border-radius: 4px; background: #fff; }
 .sources select { margin-bottom: 8px; }
 .tabs { display: flex; gap: 14px; border-bottom: 1px solid var(--hair); margin: 6px 0 2px; }

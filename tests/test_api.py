@@ -74,6 +74,17 @@ def test_visitor_limit(client):
     assert other.status_code == 200
 
 
+def test_visitor_ip_from_cloudfront(client):
+    """Behind CloudFront the visitor is CloudFront-Viewer-Address, not the faked X-Forwarded-For."""
+    def visitor(**headers):
+        return api.visitor_id(type("R", (), {"headers": headers, "client": None})())
+
+    real = visitor(**{"cloudfront-viewer-address": "198.51.100.7:51234", "x-forwarded-for": "203.0.113.1"})
+    assert real == visitor(**{"cloudfront-viewer-address": "198.51.100.7:40000"})  # the port doesn't matter
+    assert real != visitor(**{"cloudfront-viewer-address": "198.51.100.8:51234"})
+    assert visitor(**{"cloudfront-viewer-address": "2001:db8::1:443"}) == visitor(**{"x-forwarded-for": "2001:db8::1"})
+
+
 def test_ai_failure_is_a_plain_error_and_not_counted(client, monkeypatch):
     def fail(self, system, user):
         raise QuotaExhausted("no credit")

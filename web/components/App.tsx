@@ -29,9 +29,15 @@ const TOGGLES = [
     "becomes 'Rs. 1200000' and 'TDS' becomes 'tax deducted at source'."],
   ["rerank", "Rerank results",
     "A second, more careful model reads your question next to each search result and puts the best " +
-    "matches first. Slower (about 2 seconds) but more accurate: in our tests the right section came " +
-    "first for 23 of 23 questions, against 18 of 23 without it."],
+    "matches first. In our tests the right section came first for 23 of 23 questions, against 18 of " +
+    "23 without it. On this demo's low-cost server that takes about 15–20 seconds; on a fast " +
+    "computer, about 2."],
 ] as const;
+// Shown, not only on hover: why answers are slow with reranking on.
+const RERANK_NOTE =
+  "Better answers, slower replies. This demo runs on a budget server to stay free, and the extra " +
+  "model that rereads every match takes 15–20 seconds there. Switch off if you'd rather have a " +
+  "quick answer.";
 
 /** The chat's id, kept in the browser so a reload finds the chat again. */
 function storedThread(): string {
@@ -183,7 +189,10 @@ export default function App() {
               <article className="turn">
                 <span className="n">{done.length + 1}</span>
                 <h3>{pending}</h3>
-                <p className="caption loading">Searching the Act and writing an answer</p>
+                <p className="caption loading">
+                  Searching the Act and writing an answer
+                  {search?.rerank && " (reranking is on: allow 15–20 seconds more)"}
+                </p>
               </article>
             )}
             {!config && !error && <p className="caption loading">Loading the Act</p>}
@@ -193,6 +202,12 @@ export default function App() {
             {error && <p className="error">{error}</p>}
             <div ref={end} />
           </div>
+          {search?.rerank && !blocked && (
+            <p className="caption slow">
+              Reranking is on, so answers take 15–20 seconds longer: this free demo runs on a budget
+              server. Switch it off under Search setup for quicker replies.
+            </p>
+          )}
           <p className="caption">{DISCLAIMER}</p>
           <form
             className="ask"
@@ -242,10 +257,13 @@ export default function App() {
                 ))}
               </div>
               {TOGGLES.map(([key, label, help]) => (
-                <label key={key} className="toggle" title={help}>
-                  <input type="checkbox" checked={search[key]} onChange={(e) => setSearch({ ...search, [key]: e.target.checked })} />
-                  {label}
-                </label>
+                <div key={key}>
+                  <label className="toggle" title={help}>
+                    <input type="checkbox" checked={search[key]} onChange={(e) => setSearch({ ...search, [key]: e.target.checked })} />
+                    {label}
+                  </label>
+                  {key === "rerank" && <p className="caption note">{RERANK_NOTE}</p>}
+                </div>
               ))}
               {config.indexes.length > 1 && (
                 <label className="pick"

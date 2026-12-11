@@ -83,9 +83,18 @@ export const getConfig = () => call<Config>("/api/config");
 export const getChat = (threadId: string) =>
   call<{ turns: Turn[] }>(`/api/chat/${encodeURIComponent(threadId)}`).then((r) => r.turns);
 
-export const ask = (body: Search & { question: string; thread_id: string }) =>
-  call<Turn>("/api/ask", {
+/** Hex SHA-256 of a request body. On AWS, CloudFront signs each request to the API on the
+ * page's behalf (origin access control); for a POST it needs the body's hash in this header. */
+async function sha256(text: string): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function ask(body: Search & { question: string; thread_id: string }) {
+  const json = JSON.stringify(body);
+  return call<Turn>("/api/ask", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json", "x-amz-content-sha256": await sha256(json) },
+    body: json,
   });
+}
