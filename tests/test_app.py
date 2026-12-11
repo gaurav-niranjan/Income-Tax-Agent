@@ -51,7 +51,7 @@ def test_app_shows_disclaimer_and_privacy_note(app):
     app.run()
     assert not app.exception
     assert any("Not tax advice" in m.value for m in app.markdown)
-    assert any("Gemini API" in c.value for c in app.caption)
+    assert any("DeepSeek API" in c.value for c in app.caption)
 
 
 def test_question_gets_answer_with_sources(app):
@@ -128,10 +128,10 @@ def test_answer_arrives_in_a_run_started_while_it_loads(app):
 
 def test_failed_answer_shows_an_error_and_drops_the_question(app):
     messages, future = start_pending(app, "short title")
-    future.set_exception(QuotaExhausted("429"))
+    future.set_exception(QuotaExhausted("402"))
     app.run()
     assert not app.exception
-    assert any("quota" in e.value for e in panel(app, "flow").error)
+    assert any("credit is used up" in e.value for e in panel(app, "flow").error)
     assert messages == [] and not panel(app, "flow").subheader
 
 

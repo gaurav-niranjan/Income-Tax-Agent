@@ -4,7 +4,7 @@ Run: uv run python eval/run_eval.py --index fixed-1000-150__bge-base --modes den
      add --neighbours to score each hit plus its same-section neighbours (what the LLM sees)
 
      add --note "why this run" to label it in the results table
-     add --expand to search with LLM-written queries too (GEMINI_EXPAND_MODEL; cached on disk)
+     add --expand to search with LLM-written queries too (LLM_EXPAND_MODEL; cached on disk)
      add --rerank to reorder the candidates with a cross-encoder (RERANK_MODEL; local)
 
 Each mode is one run, saved to eval/results/retrieval/<date>_<config hash>/ (see runs.py),
@@ -14,8 +14,8 @@ Out-of-scope questions are skipped in the retrieval eval: retrieval always retur
 
 Answer eval (Phase 7):
      uv run python eval/run_eval.py --judge [--limit 3] [--sleep 6]
-Runs the full pipeline with the app's settings on all questions, then a second Gemini
-model (GEMINI_JUDGE_MODEL) grades correctness, faithfulness and refusals. Saved to
+Runs the full pipeline with the app's settings on all questions, then a second
+model (LLM_JUDGE_MODEL) grades correctness, faithfulness and refusals. Saved to
 eval/results/answers/<date>_<config hash>/. LLM calls are cached on disk.
 """
 
@@ -48,7 +48,7 @@ from runs import RESULTS_DIR, file_sha, save_run, stamp
 
 from income_tax_agent.config import get_settings
 from income_tax_agent.graph.build import build_graph
-from income_tax_agent.llm import GeminiLLM, QuotaExhausted
+from income_tax_agent.llm import ChatLLM, QuotaExhausted, get_expand_llm, get_llm
 from income_tax_agent.prompts import ANSWER_SYSTEM, EXPAND_SYSTEM, format_context
 from income_tax_agent.retrieval.expand import expand_query
 from income_tax_agent.retrieval.retriever import MODES, Retriever
@@ -64,12 +64,7 @@ def git_commit() -> str:
         return "unknown"
 
 
-def expand_llm(settings) -> GeminiLLM:
-    return GeminiLLM(settings.gemini_expand_model or settings.gemini_model, settings.google_api_key,
-                     settings.llm_cache_dir, settings.gemini_temperature)
-
-
-def expand_config(settings, llm: GeminiLLM) -> dict:
+def expand_config(settings, llm: ChatLLM) -> dict:
     """Added to a run's config only when expansion is on, so earlier runs keep their hashes."""
     return {"expand": True, "expand_model": llm.model_name,
             "expand_prompt_sha": hashlib.sha256(EXPAND_SYSTEM.encode()).hexdigest()[:8],
@@ -88,7 +83,7 @@ def label(mode: str, expand: bool, neighbours: bool, rerank: bool = False) -> st
     return mode + ("+exp" if expand else "") + ("+rr" if rerank else "") + ("+nb" if neighbours else "")
 
 
-def expand_all(questions, llm: GeminiLLM, sleep: float) -> dict[str, list[str]]:
+def expand_all(questions, llm: ChatLLM, sleep: float) -> dict[str, list[str]]:
     """Expand every question once (reused by all modes). Stops early if the day's quota is gone."""
     queries = {}
     for q in questions:
@@ -156,13 +151,12 @@ def to_markdown(name: str, config: dict, summary: dict, rows: list[dict]) -> str
 
 def run_answer_eval(args, settings, retriever: Retriever, mode: str) -> None:
     """Phase 7: answer every question (out-of-scope included) and have a second model grade it."""
-    answer_llm = GeminiLLM(settings.gemini_model, settings.google_api_key, settings.llm_cache_dir,
-                           settings.gemini_temperature, settings.gemini_thinking_level)
-    judge_llm = GeminiLLM(args.judge_model or settings.gemini_judge_model, settings.google_api_key,
-                          settings.llm_cache_dir, thinking_level=args.judge_thinking)
+    answer_llm = get_llm(settings)
+    judge_llm = get_llm(settings, args.judge_model or settings.llm_judge_model,
+                        reasoning_effort=args.judge_effort)
     if judge_llm.model_name == answer_llm.model_name:
         print("WARNING: the judge is the same model as the answerer; grades may be biased.")
-    exp_llm = expand_llm(settings)
+    exp_llm = get_expand_llm(settings)
     graph = build_graph(retriever, answer_llm, exp_llm)
     questions = load_questions(args.questions)[: args.limit]
 
@@ -218,8 +212,8 @@ def run_answer_eval(args, settings, retriever: Retriever, mode: str) -> None:
         "git_commit": git_commit(), "index_manifest": retriever.manifest,
     } | (expand_config(settings, exp_llm) if args.expand else {}) | rerank_config(settings)
       # Only when set, so earlier runs' config hashes stay comparable.
-      | ({"answer_thinking_level": answer_llm.thinking_level} if answer_llm.thinking_level else {})
-      | ({"judge_thinking_level": judge_llm.thinking_level} if judge_llm.thinking_level else {}),
+      | ({"answer_reasoning_effort": answer_llm.reasoning_effort} if answer_llm.reasoning_effort else {})
+      | ({"judge_reasoning_effort": judge_llm.reasoning_effort} if judge_llm.reasoning_effort else {}),
       note=args.note)
     run_dir = save_run(config, summary, rows, answers_markdown(config["run_id"], config, summary, rows))
     print(f"\nRun {config['run_id']} saved to {run_dir}")
@@ -269,7 +263,7 @@ def run_retrieval_eval(args, settings, retriever: Retriever) -> None:
     metric_names = [f"hit@{k}" for k in KS] + ["mrr"]
     queries, extra = None, {}
     if args.expand:
-        llm = expand_llm(settings)
+        llm = get_expand_llm(settings)
         queries = expand_all(questions, llm, args.sleep)
         questions = [q for q in questions if q.id in queries]
         extra = expand_config(settings, llm)
@@ -317,9 +311,9 @@ def main() -> None:
         help="add LLM-written search queries (retrieval: default off; --judge: app default)",
     )
     parser.add_argument("--judge", action="store_true", help="answer eval with an LLM judge (Phase 7)")
-    parser.add_argument("--judge-model", help="override GEMINI_JUDGE_MODEL for this run")
-    parser.add_argument("--judge-thinking", choices=["minimal", "low", "medium", "high"],
-                        help="judge's thinking level (Gemini 3+); default: the model's own")
+    parser.add_argument("--judge-model", help="override LLM_JUDGE_MODEL for this run")
+    parser.add_argument("--judge-effort", choices=["none", "low", "high", "max"],
+                        help="judge's reasoning effort (none = no thinking); default: the model's own")
     parser.add_argument("--sleep", type=float, default=6.0,
                         help="seconds to wait after a question that called the API")
     parser.add_argument("--note", default="", help="short label shown in the results table")

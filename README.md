@@ -6,7 +6,7 @@ citations like `[Section 202]`. If the Act doesn't cover the question, it says s
 
 **Live demo:** https://income-tax-agent-wd2i88cfs4nwgtvcglq7cf.streamlit.app/
 
-> Not tax advice. Questions are sent to Google's Gemini API, so don't type personal details.
+> Not tax advice. Questions are sent to the DeepSeek API, so don't type personal details.
 
 ## How it works
 
@@ -18,11 +18,11 @@ citations like `[Section 202]`. If the Act doesn't cover the question, it says s
    sub-sections, one chunk per definition, and table rows with the column headings repeated.
    Each chunk is tagged with its section number and embedded locally with `bge-base`
    (fastembed). The vectors are stored in Chroma.
-3. **Resolve follow-ups.** If the chat has earlier turns, Gemini Flash-Lite turns the new
+3. **Resolve follow-ups.** If the chat has earlier turns, DeepSeek (thinking off) turns the new
    question into one that stands on its own. After a question about the health insurance
    deduction, "And for senior citizens?" becomes a question about the health insurance
    deduction for senior citizens. The first question of a chat skips this step.
-4. **Expand the query.** Gemini Flash-Lite rewrites the question into 3 extra search queries
+4. **Expand the query.** DeepSeek (thinking off) rewrites the question into 3 extra search queries
    in the Act's own wording: "12 lakh" becomes "Rs. 1200000", "TDS" becomes "tax deducted at
    source", and one query is written like a sentence of the Act. The original question is
    always searched too.
@@ -30,7 +30,7 @@ citations like `[Section 202]`. If the Act doesn't cover the question, it says s
 6. **Rerank.** A small local cross-encoder (`ms-marco-MiniLM-L-6`, 80 MB) reads the question
    next to each pooled chunk and orders them (see "Reranker scoring" below). The top 5 go
    on, each with its neighbouring chunks from the same section.
-7. **Answer.** A LangGraph pipeline sends the retrieved text to Gemini, which answers with
+7. **Answer.** A LangGraph pipeline sends the retrieved text to DeepSeek, which answers with
    citations. The prompt warns that some excerpts may be off-topic, so one bad excerpt at
    the top does not make it refuse.
 
@@ -40,15 +40,18 @@ session gets its own chat, so visitors never see each other's questions.
 
 - Only the past questions and answers are kept. Everything else starts fresh for each new
   question.
-- How a follow-up works: step 3 sends Gemini the last 3 questions and answers (each answer
+- How a follow-up works: step 3 sends the model the last 3 questions and answers (each answer
   cut to its first 600 characters, enough to know what "it" or "that" means) plus the new
-  question. Gemini replies with the new question written out in full. That full question is
+  question. The model replies with the new question written out in full. That full question is
   what gets searched and answered.
 - The answer step never sees the past turns, so every answer comes from the Act, not from
   an earlier answer.
 - If step 3 fails, the question is used as typed.
-- Chats are kept in memory only: reloading the page starts a new chat. That is enough for a
-  demo; a database would keep chats for longer.
+- Where chats are kept: with `DATABASE_URL` set, in Postgres (LangGraph's `PostgresSaver`),
+  so they survive a server restart and any server process can answer a follow-up. Without
+  it, in memory. A free [Neon](https://neon.tech) database is enough: put its pooled
+  connection string in `.env` and the tables are created on first start.
+- Reloading the page still starts a new chat (a new browser session, a new chat id).
 
 **Reranker scoring.** Dense search is fast but rough: the question and each chunk are turned
 into vectors separately and never read together. The reranker is slower but more accurate:
@@ -107,7 +110,7 @@ questions: on held-out, one question is 10 points.
 | **B5** | **+ neighbour chunks (the app)** | dense | ✓ | question + half of best rewrite | ✓ | **24/26** | **26/26** | **0.96** | **9/10** | **10/10** | **0.93** |
 | ↳ | B5 with hybrid search, for comparison | hybrid | ✓ | question + half of best rewrite | ✓ | 23/26 | 26/26 | 0.94 | 8/10 | 10/10 | 0.88 |
 
-- **Query expansion:** Gemini writes 3 extra search queries in the Act's wording; the
+- **Query expansion:** an LLM writes 3 extra search queries in the Act's wording; the
   question is searched too. Without a reranker, their result lists are merged (RRF in A3,
   best rank from A4 on).
 - **Reranker:** "question + half of best rewrite" means a chunk's score against the question,
@@ -189,7 +192,7 @@ Answers, graded by a second Gemini model (first answer eval, older app setup, 18
 
 ```bash
 uv sync
-cp .env.example .env    # add GOOGLE_API_KEY and the Gemini model names
+cp .env.example .env    # add LLM_API_KEY (DeepSeek) and the model names
 uv run streamlit run app/streamlit_app.py
 ```
 
@@ -232,4 +235,6 @@ Experiments that need their own explanation have a write-up in [eval/experiments
 uv run pytest
 ```
 
-CI runs them with fake embeddings and a fake LLM, so it needs no keys or downloads.
+CI runs them with fake embeddings and a fake LLM, so it needs no keys or downloads. The
+Postgres tests ([tests/test_db.py](tests/test_db.py)) run when `TEST_DATABASE_URL` is set;
+CI starts a Postgres for them.

@@ -1,10 +1,14 @@
 # Tests: what they check and why
 
-There are 122 tests. They run in about 5 seconds, with no API key, no internet and no model
-download.
+There are 123 tests. They run in about 5 seconds, with no API key, no internet and no model
+download. The one in [test_db.py](test_db.py) also needs a Postgres database; without one it is
+skipped (CI starts one).
 
 ```bash
 uv run pytest -q                     # run everything
+# + the Postgres tests, with a throwaway database:
+#   docker run -d --rm -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres uv run pytest -q
 uv run pytest tests/test_clean.py -v # run one stage, with test names
 uv run pytest -k rerank -v           # run every test with "rerank" in its name
 ```
@@ -18,7 +22,7 @@ stand-ins:
   Section 202 tax-slab table from page 244. `make_page()` in [helpers.py](helpers.py) wraps
   them in the real page header and footer, so they look like pages from the PDF.
 - **Fake models.** `FakeEmbeddings`, `FakeLLM` and `FakeReranker` stand in for the real
-  embedding model, Gemini and the reranker. They give simple, predictable answers.
+  embedding model, the LLM and the reranker. They give simple, predictable answers.
   `FakeLLM`'s answer always contains "Fake answer".
 - **A tiny real index in a temp folder.** pytest's `tmp_path` gives each test an empty folder
   that is deleted afterwards. Many tests build a real search index there from 3 or 4
@@ -45,7 +49,7 @@ PDF pages ─► 1. clean ─► 2. find sections ─► 3. chunk + index ─►
 | 3. Chunking and the index | [test_chunk_index.py](test_chunk_index.py), [test_structured.py](test_structured.py) | 6 + 10 |
 | 4. Search | [test_retrieval.py](test_retrieval.py) | 22 |
 | 5. Answering | [test_graph.py](test_graph.py) | 31 |
-| 6. The app | [test_app.py](test_app.py), [test_limits.py](test_limits.py) | 15 + 3 |
+| 6. The app | [test_app.py](test_app.py), [test_limits.py](test_limits.py), [test_db.py](test_db.py) | 15 + 3 + 1 |
 | 7. Eval tools | [test_metrics.py](test_metrics.py), [test_judge.py](test_judge.py), [test_runs.py](test_runs.py) | 4 + 8 + 6 |
 
 Some counts are bigger than the number of test functions. A test marked
@@ -217,17 +221,17 @@ A **reranker** can then re-score the top results with a slower, more careful mod
 ## 5. Answering ([test_graph.py](test_graph.py))
 
 **What this stage does:** the LangGraph pipeline. It rewrites follow-up questions, searches,
-then asks Gemini to answer using only the retrieved text, with citations like
+then asks the LLM to answer using only the retrieved text, with citations like
 `[Section 202]`.
 
-**Why it matters:** this is where the app could make things up, or burn through the free
-Gemini quota.
+**Why it matters:** this is where the app could make things up, or burn through the API
+credit.
 
 ### Reading the AI's text
 
 - `test_parse_citations` (6 example answers): citations like `[Section 202(1)(a)]`,
   `[Sections 202 and 156]` or `[Schedule XV]` would be misread.
-- `test_strip_excerpt_refs` (6 real answers): Gemini sometimes writes `[Excerpt 4]`, which
+- `test_strip_excerpt_refs` (6 real answers): the model sometimes writes `[Excerpt 4]`, which
   means nothing to a user. These must be removed, keeping the section citation.
 - `test_parse_expansions` (5 examples): the AI's rewritten search queries would be misread.
   For example, a numbered list mark would be kept, or "1.25 lakh" would be taken as a list
@@ -259,17 +263,17 @@ Gemini quota.
 - `test_chat_continues_after_a_failed_question`: one failed question would break the rest of
   the chat.
 
-### The Gemini client
+### The LLM client
 
 - `test_llm_calls_are_logged_with_tokens_and_cache_hits`: the dev panel's token counts would
   be wrong.
-- `test_llm_cache_avoids_second_call`: the same question would call Gemini twice instead of
+- `test_llm_cache_avoids_second_call`: the same question would call the API twice instead of
   using the saved answer. Re-running the eval would waste quota.
 - `test_llm_without_cache_calls_every_time`: the app answers with the cache off, so one bad
   answer can't stick for everyone. With this broken, it would serve saved answers anyway (or
   write a cache it shouldn't).
-- `test_llm_stops_at_once_on_daily_quota`: the client would keep retrying after the daily
-  quota is gone, which is pointless.
+- `test_llm_stops_at_once_when_balance_is_used_up`: the client would keep retrying after the
+  account's balance is used up (HTTP 402), which is pointless.
 - `test_llm_does_not_retry_permanent_errors`: a bad API key would be retried again and again.
 
 ## 6. The app
@@ -279,7 +283,7 @@ Gemini quota.
 **What it checks:** the real Streamlit app, run without a browser.
 
 - `test_app_shows_disclaimer_and_privacy_note`: the "Not tax advice" and "questions go to
-  Gemini" notes would disappear.
+  the DeepSeek API" notes would disappear.
 - `test_question_gets_answer_with_sources`: asking a question would not show the answer, its
   sources in the right panel, its "Sources" button, or citation tags like `§1`.
 - `test_focus_an_earlier_answer_but_follow_up_on_the_latest`: picking an older answer in the
@@ -312,13 +316,21 @@ Gemini quota.
 
 ### Question limits ([test_limits.py](test_limits.py))
 
-The free Gemini quota is shared by everyone. These limits stop strangers from using it up.
+The API account is shared by everyone. These limits stop strangers from using it up.
 
 - `test_visitor_limit_and_window`: the per-visitor limit would not apply, would affect other
   visitors, or would never reset after 24 hours.
 - `test_total_limit_across_visitors`: the limit for all visitors together would not apply.
 - `test_free_again_in_without_questions`: "try again in ..." would show a wrong wait for a new
   visitor.
+
+### Chats saved in Postgres ([test_db.py](test_db.py))
+
+With `DATABASE_URL` set, chats are saved in Postgres, so a follow-up works after a restart.
+
+- `test_chat_survives_a_restart`: after a restart, the earlier turns would be lost (or their
+  search results would not load back), a follow-up would not be rewritten with them, or
+  another chat would see them.
 
 ## 7. Eval tools
 

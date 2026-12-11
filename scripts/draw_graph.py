@@ -15,7 +15,7 @@ OUT_DIR = Path(__file__).resolve().parents[1] / "outputs"
 
 
 def main() -> None:
-    # Drawing only reads the wiring; nodes never run, so no real retriever or Gemini is needed.
+    # Drawing only reads the wiring; nodes never run, so no real retriever or LLM is needed.
     graph = build_graph(retriever=None, llm=FakeLLM()).get_graph(xray=True)
     OUT_DIR.mkdir(exist_ok=True)
 

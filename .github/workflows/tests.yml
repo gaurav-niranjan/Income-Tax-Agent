@@ -7,9 +7,23 @@ on:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    services:
+      # For tests/test_db.py: chats saved with LangGraph's PostgresSaver.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       # Fake embeddings + fake LLM: no API keys and no model downloads in CI.
       FAKE_MODELS: "1"
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
