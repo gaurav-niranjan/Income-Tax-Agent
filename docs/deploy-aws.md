@@ -107,7 +107,9 @@ Console → Lambda → **Create function**:
 
    Do **not** set `DEV_MODE`: it turns off the question limits.
 4. **Configuration → Function URL → Create function URL**. Auth type: **NONE** for now, so
-   you can test it with curl. Step 4 switches it to **AWS_IAM**. Leave CORS off. Copy the URL.
+   you can test it with curl. Step 4 switches it to **AWS_IAM**. Invoke mode:
+   **RESPONSE_STREAM**, so answers stream to the page as they're written. It must match
+   `AWS_LWA_INVOKE_MODE` in the Dockerfile. Leave CORS off. Copy the URL.
    A public URL needs two permissions for everyone (`*`): `lambda:InvokeFunctionUrl` and
    `lambda:InvokeFunction`. If the console warns that they're missing, add them under
    Configuration → Permissions → Resource-based policy. Without them, curl gets a 403.
