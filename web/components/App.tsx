@@ -276,7 +276,8 @@ export default function App() {
       {focused !== null && config && (
         <footer className="status">
           answer <strong>{focused + 1}</strong> · search <strong>{MODE_LABELS[done[focused].search.mode]}</strong> ·
-          rerank <strong>{done[focused].search.rerank ? "on" : "off"}</strong> · model <strong>{config.model}</strong>
+          rerank <strong>{done[focused].search.rerank ? "on" : "off"}</strong> · index{" "}
+          <strong>{done[focused].index}</strong> · model <strong>{config.model}</strong>
         </footer>
       )}
     </div>

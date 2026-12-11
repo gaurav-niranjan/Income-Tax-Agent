@@ -10,7 +10,9 @@ otherwise it passes the question through unchanged.
 Later phases add nodes here (grade-and-retry, verify) without changing callers.
 
 Pass a checkpointer (e.g. InMemorySaver) to keep each chat's history between questions;
-every `invoke` then needs `config={"configurable": {"thread_id": ...}}`.
+every `invoke` then needs `config={"configurable": {"thread_id": ...}}`. The Streamlit app
+does that. The API (api.py) keeps no checkpointer: it saves a small record per question
+itself and passes the last turns in as `history`.
 """
 
 from functools import partial
@@ -39,25 +41,6 @@ SERDE = JsonPlusSerializer(
 def memory_checkpointer() -> InMemorySaver:
     """Keeps every chat in RAM until the process restarts."""
     return InMemorySaver(serde=SERDE)
-
-
-def postgres_checkpointer(url: str) -> BaseCheckpointSaver:
-    """Keeps every chat in Postgres, so it survives restarts. Creates the tables if needed."""
-    from langgraph.checkpoint.postgres import PostgresSaver
-    from psycopg.rows import dict_row
-    from psycopg_pool import ConnectionPool
-
-    pool = ConnectionPool(
-        url,
-        open=True,
-        # Test a connection before using it: Neon closes idle ones.
-        check=ConnectionPool.check_connection,
-        # The connection settings PostgresSaver needs (prepare_threshold=0: for Neon's pooled URL).
-        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
-    )
-    saver = PostgresSaver(pool, serde=SERDE)
-    saver.setup()
-    return saver
 
 
 def build_graph(

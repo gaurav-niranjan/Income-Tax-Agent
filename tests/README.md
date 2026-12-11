@@ -1,6 +1,6 @@
 # Tests: what they check and why
 
-There are 136 tests. They run in about 5 seconds, with no API key, no internet and no model
+There are 137 tests. They run in about 5 seconds, with no API key, no internet and no model
 download. The 3 in [test_db.py](test_db.py) also need a Postgres database; without one they are
 skipped (CI starts one).
 
@@ -52,7 +52,7 @@ PDF pages ─► 1. clean ─► 2. find sections ─► 3. chunk + index ─►
 | 3. Chunking and the index | [test_chunk_index.py](test_chunk_index.py), [test_structured.py](test_structured.py) | 6 + 10 |
 | 4. Search | [test_retrieval.py](test_retrieval.py) | 22 |
 | 5. Answering | [test_graph.py](test_graph.py) | 31 |
-| 6. The app | [test_app.py](test_app.py), [test_api.py](test_api.py), [test_limits.py](test_limits.py), [test_db.py](test_db.py) | 15 + 11 + 3 + 3 |
+| 6. The app | [test_app.py](test_app.py), [test_api.py](test_api.py), [test_limits.py](test_limits.py), [test_db.py](test_db.py) | 15 + 12 + 3 + 3 |
 | 7. Eval tools | [test_metrics.py](test_metrics.py), [test_judge.py](test_judge.py), [test_runs.py](test_runs.py) | 4 + 8 + 6 |
 
 Some counts are bigger than the number of test functions. A test marked
@@ -326,14 +326,17 @@ credit.
 - `test_answer_with_sources`: an answer would come back without its sources, citations, the
   search settings it used or the questions left, or with the dev-mode details for a visitor.
 - `test_follow_up_and_reload_chat`: a follow-up would not use the chat so far, a reload would
-  not get the chat back in order (or not the same as it was first shown), or another chat
-  would see it.
+  not get the chat back in order (or not the same as it was first shown, with the sources'
+  text filled in from the index), or another chat would see it.
 - `test_visitor_limit`: a visitor could ask more than their limit, the 429 would not say when
   to try again, or the limit would block other visitors (told apart by `X-Forwarded-For`).
 - `test_ai_failure_is_a_plain_error_and_not_counted`: an AI failure would come back as a
   stack trace instead of a plain message, or would use up one of the visitor's questions.
 - `test_bad_requests_are_rejected` (runs 4 times): a blank or too-long question, a malformed
   thread id or an unknown search mode would reach the pipeline.
+- `test_saved_record_is_small`: the chat store would save the sources' text (about 14 KB a
+  question) instead of their chunk ids (about 1 KB), or save something other than what the
+  page was shown.
 - `test_unknown_index`: asking for an index that is not on disk would crash instead of a 404.
 - `test_requests_arriving_together_build_the_pipeline_once`: the page loads with two
   requests at once. Both would open the same search index at the same time, which made
@@ -351,11 +354,12 @@ The API account is shared by everyone. These limits stop strangers from using it
 
 ### Chats saved in Postgres ([test_db.py](test_db.py))
 
-With `DATABASE_URL` set, chats are saved in Postgres, so a follow-up works after a restart.
+With `DATABASE_URL` set, chats and question limits are saved in Postgres, so they survive a
+restart and every server sees the same ones.
 
-- `test_chat_survives_a_restart`: after a restart, the earlier turns would be lost (or their
-  search results would not load back), a follow-up would not be rewritten with them, or
-  another chat would see them.
+- `test_chats_in_postgres`: a second server would not see a chat, the turns would come back
+  out of order (or "the last 2" would be the wrong two), another chat would see them, or
+  chats older than 30 days would never be deleted.
 - `test_limits_shared_between_servers`: two servers (two Lambda instances) would each count
   only their own questions, so a visitor would get the limit once per server. Or the window
   would never pass, or one visitor's questions would count against another's limit.

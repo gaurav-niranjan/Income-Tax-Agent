@@ -36,7 +36,7 @@ _secrets_to_env()
 
 # Imported after the secrets are in the environment, because settings are read once.
 from income_tax_agent.config import get_settings  # noqa: E402
-from income_tax_agent.graph.build import build_graph, memory_checkpointer, postgres_checkpointer  # noqa: E402
+from income_tax_agent.graph.build import build_graph, memory_checkpointer  # noqa: E402
 from income_tax_agent.index import available_indexes, index_label  # noqa: E402
 from income_tax_agent.limits import QuestionLimits  # noqa: E402
 from income_tax_agent.llm import (  # noqa: E402
@@ -117,10 +117,10 @@ settings = get_settings()
 
 @st.cache_resource
 def chat_memory():
-    """One store for all chats, each under its visitor's thread id. In Postgres when
-    DATABASE_URL is set, so chats survive a restart; else in RAM. Shared by every index,
-    so switching index keeps the chat."""
-    return postgres_checkpointer(settings.database_url) if settings.database_url else memory_checkpointer()
+    """One store for all chats, each under its visitor's thread id, in RAM. Shared by every
+    index, so switching index keeps the chat. (The API saves chats in Postgres; this app is
+    replaced by the Next.js page.)"""
+    return memory_checkpointer()
 
 
 @st.cache_resource

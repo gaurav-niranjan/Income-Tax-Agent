@@ -18,7 +18,7 @@ BODY = """    Short title, extent and commencement.
     1. (1) This Act may be called the Income-tax Act, 2025.
     Deduction in respect of health insurance premia.
     2. (1) A deduction of Rs. 25,000 is allowed for health insurance premium."""
-CACHES = (get_settings, api.chat_memory, api.question_limits, api.pipeline)
+CACHES = (get_settings, api.db, api.chat_store, api.question_limits, api.pipeline, api.index_chunks)
 
 
 @pytest.fixture

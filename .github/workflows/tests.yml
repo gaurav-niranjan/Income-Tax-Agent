@@ -8,7 +8,7 @@ jobs:
   pytest:
     runs-on: ubuntu-latest
     services:
-      # For tests/test_db.py: chats saved with LangGraph's PostgresSaver.
+      # For tests/test_db.py: chats and question limits saved in Postgres.
       postgres:
         image: postgres:17
         env:

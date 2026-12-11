@@ -141,15 +141,20 @@ def build_index(
     return out
 
 
+def load_chunks(name: str, settings: Settings | None = None) -> list[Chunk]:
+    """An index's chunks in document order, without the search store or any model."""
+    settings = settings or get_settings()
+    with (settings.index_dir / name / "chunks.jsonl").open(encoding="utf-8") as f:
+        return [Chunk.from_dict(json.loads(line)) for line in f]
+
+
 def load_index(name: str, embeddings: Embeddings | None = None, settings: Settings | None = None):
     """Return (chunks, chroma store, manifest) for an existing index folder."""
     settings = settings or get_settings()
     folder = settings.index_dir / name
     manifest = json.loads((folder / "manifest.json").read_text())
-    with (folder / "chunks.jsonl").open(encoding="utf-8") as f:
-        chunks = [Chunk.from_dict(json.loads(line)) for line in f]
     store = _chroma(folder / "chroma", embeddings or get_embeddings(settings))
-    return chunks, store, manifest
+    return load_chunks(name, settings), store, manifest
 
 
 def available_indexes(settings: Settings | None = None) -> list[str]:

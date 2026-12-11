@@ -52,6 +52,7 @@ export type Turn = {
   unsupported_citations: string[];
   extra_queries: string[];
   search: Omit<Search, "index">;
+  index: string; // the index searched
   sources: Source[];
   debug?: Debug; // dev mode only
   questions_left?: number; // only in the answer to a new question

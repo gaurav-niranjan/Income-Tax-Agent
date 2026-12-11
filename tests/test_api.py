@@ -46,7 +46,18 @@ def test_follow_up_and_reload_chat(client):
     turns = client.get(f"/api/chat/{thread}").json()["turns"]
     assert [t["question"] for t in turns] == ["health insurance deduction", "and the limit?"]
     assert turns[1] == {k: v for k, v in follow_up.items() if k != "questions_left"}
+    assert turns[1]["sources"] and turns[1]["sources"][0]["text"]  # text filled in from the index
     assert client.get(f"/api/chat/{other}").json() == {"turns": []}
+
+
+def test_saved_record_is_small(client):
+    """Only what can't be rebuilt is saved: sources as chunk ids, not their text."""
+    thread = uuid.uuid4().hex
+    shown = ask(client, "health insurance deduction", thread).json()
+    [saved] = api.chat_store().turns(thread)
+    assert saved["sources"] and all(s.keys() == {"chunk_id", "cited", "neighbour"} for s in saved["sources"])
+    assert {k: v for k, v in saved.items() if k != "sources"} == {
+        k: v for k, v in shown.items() if k not in ("sources", "questions_left")}
 
 
 def test_visitor_limit(client):

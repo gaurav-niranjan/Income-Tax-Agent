@@ -173,10 +173,7 @@ langgraph==1.2.16
 langgraph-checkpoint==4.3.0
     # via
     #   langgraph
-    #   langgraph-checkpoint-postgres
     #   langgraph-prebuilt
-langgraph-checkpoint-postgres==3.2.1
-    # via income-tax-agent
 langgraph-prebuilt==1.1.1
     # via langgraph
 langgraph-sdk==0.4.8
@@ -246,7 +243,6 @@ opentelemetry-semantic-conventions==0.66b1
 orjson==3.13.0
     # via
     #   chromadb
-    #   langgraph-checkpoint-postgres
     #   langgraph-sdk
     #   langsmith
 ormsgpack==1.13.0
@@ -284,15 +280,11 @@ protobuf==7.36.2
     #   opentelemetry-proto
     #   streamlit
 psycopg==3.3.9
-    # via
-    #   income-tax-agent
-    #   langgraph-checkpoint-postgres
+    # via income-tax-agent
 psycopg-binary==3.3.9 ; implementation_name != 'pypy'
     # via psycopg
 psycopg-pool==3.3.3
-    # via
-    #   langgraph-checkpoint-postgres
-    #   psycopg
+    # via psycopg
 py-rust-stemmers==0.1.8
     # via fastembed
 pyarrow==26.0.0

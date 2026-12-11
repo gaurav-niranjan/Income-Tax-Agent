@@ -10,7 +10,8 @@ then try each endpoint at http://localhost:8000/docs.
 The page makes up each chat's thread id (a random UUID) and keeps it in the browser, so a
 reload finds the chat again. With DATABASE_URL set, chats and question limits are kept in
 Postgres, so every server process (each Lambda instance) sees the same ones. Without it,
-they are kept in this process's memory.
+they are kept in this process's memory. A chat is saved as one small record per question
+(chats.py); the graph itself keeps nothing between questions.
 """
 
 import hashlib
@@ -25,13 +26,10 @@ from fastapi import FastAPI, HTTPException, Path, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, StringConstraints
 
+from income_tax_agent.chats import MemoryChats, PostgresChats, connect
 from income_tax_agent.config import get_settings
-from income_tax_agent.graph.build import (
-    build_graph,
-    memory_checkpointer,
-    postgres_checkpointer,
-)
-from income_tax_agent.index import available_indexes, index_label
+from income_tax_agent.graph.build import build_graph
+from income_tax_agent.index import available_indexes, index_label, load_chunks
 from income_tax_agent.limits import PostgresQuestionLimits, QuestionLimits
 from income_tax_agent.llm import (
     NotRetryable,
@@ -57,7 +55,7 @@ def shared(f):
 
     @wraps(f)
     def get(*args):
-        with _build_lock:  # re-entrant: pipeline() calls chat_memory()
+        with _build_lock:  # re-entrant: chat_store() calls db()
             return cached(*args)
 
     get.cache_clear = cached.cache_clear  # for tests
@@ -65,18 +63,22 @@ def shared(f):
 
 
 @shared
-def chat_memory():
-    """One store for all chats, each under its thread id."""
+def db():
+    """The Postgres connections (DATABASE_URL), shared by the chats and the limits."""
+    return connect(get_settings().database_url)
+
+
+@shared
+def chat_store():
     settings = get_settings()
-    return postgres_checkpointer(settings.database_url) if settings.database_url else memory_checkpointer()
+    return PostgresChats(db(), settings.chat_keep_days) if settings.database_url else MemoryChats()
 
 
 @shared
 def question_limits():
     settings = get_settings()
     args = (settings.max_questions_per_visitor, settings.max_questions_total, settings.question_window_hours * 3600)
-    # In Postgres they share the chat store's connections.
-    return PostgresQuestionLimits(chat_memory().conn, *args) if settings.database_url else QuestionLimits(*args)
+    return PostgresQuestionLimits(db(), *args) if settings.database_url else QuestionLimits(*args)
 
 
 @shared
@@ -85,9 +87,17 @@ def pipeline(index_name: str):
     shared by all requests."""
     settings = get_settings()
     llm = get_llm(settings, cache=False)  # answers vary; a cached bad one would stick for everyone
-    graph = build_graph(Retriever(index_name, settings=settings), llm, get_expand_llm(settings),
-                        checkpointer=chat_memory())
+    graph = build_graph(Retriever(index_name, settings=settings), llm, get_expand_llm(settings))
     return graph, llm.model_name
+
+
+@shared
+def index_chunks(index_name: str) -> dict:
+    """chunk_id -> chunk, to show saved sources. Only the chunks file: no search store, no
+    model. Empty if the index is gone; its sources then show as none."""
+    if index_name not in available_indexes(get_settings()):
+        return {}
+    return {c.chunk_id: c for c in load_chunks(index_name, get_settings())}
 
 
 def visitor_id(request: Request) -> str:
@@ -130,8 +140,9 @@ def error_response(e: Exception) -> tuple[int, str]:
     return 503, "The AI service is busy right now. Please try again in a minute."
 
 
-def turn(state: dict) -> dict:
-    """One finished question and its answer, as the page shows it."""
+def record(state: dict, index_name: str) -> dict:
+    """What is saved of one answered question. The sources are chunk ids only: their text is
+    in the index files. A record is about 1 KB; with the text it would be about 14 KB."""
     cited = set(state["citations"])
     return {
         "question": state["question"],
@@ -146,18 +157,25 @@ def turn(state: dict) -> dict:
         "unsupported_citations": state["unsupported_citations"],
         "extra_queries": state.get("queries", [])[1:],  # [0] is the question itself
         "search": {key: state.get(key) for key in ("mode", "neighbours", "expand", "rerank")},
+        "index": index_name,
         "sources": [
-            {
-                "sections": h.chunk.sections,
-                "section_titles": h.chunk.section_titles,
-                "pages": h.chunk.pages,
-                "text": h.chunk.text,
-                "cited": bool(cited & set(h.chunk.sections)),
-                "neighbour": h.neighbour_of is not None,
-            }
+            {"chunk_id": h.chunk.chunk_id, "cited": bool(cited & set(h.chunk.sections)),
+             "neighbour": h.neighbour_of is not None}
             for h in state["hits"]
         ],
     }
+
+
+def shown(rec: dict) -> dict:
+    """A saved record as the page shows it: each source with its text, from the index."""
+    chunks = index_chunks(rec["index"])
+    sources = [
+        {"sections": c.sections, "section_titles": c.section_titles, "pages": c.pages, "text": c.text,
+         "cited": s["cited"], "neighbour": s["neighbour"]}
+        for s in rec["sources"]
+        if (c := chunks.get(s["chunk_id"]))
+    ]
+    return {**rec, "sources": sources}
 
 
 def debug_info(state: dict, steps: list[dict], calls: list[dict]) -> dict:
@@ -227,21 +245,28 @@ def ask(body: AskRequest, request: Request) -> dict:
     visitor = None if settings.dev_mode else visitor_id(request)  # dev mode: no limit
     left = check_limits(visitor) if visitor else None
     graph, _ = pipeline(index_name)
+    chats = chat_store()
     inputs = {
         "question": body.question,
+        # The earlier turns that a follow-up is read with (the rewrite step).
+        "history": [{"question": t["question"], "answer": t["answer"]}
+                    for t in chats.turns(body.thread_id, last=settings.history_turns)],
         "mode": body.mode or settings.answer_mode,
         "k": settings.answer_k,
         "neighbours": settings.answer_neighbours if body.neighbours is None else body.neighbours,
         "expand": settings.expand_queries if body.expand is None else body.expand,
         "rerank": settings.rerank if body.rerank is None else body.rerank,
     }
-    config = {"configurable": {"thread_id": body.thread_id}}
-    steps, last = [], time.perf_counter()
+    steps, last, state = [], time.perf_counter(), {}
     try:
         with record_llm_calls() as calls:
+            # "values" yields the whole state after each step: the last one is the result.
             # "updates" yields once per finished step, so the time between yields is that step's.
-            for update in graph.stream(inputs, config, stream_mode="updates"):
-                step, now = next(iter(update)), time.perf_counter()
+            for mode, chunk in graph.stream(inputs, stream_mode=["values", "updates"]):
+                if mode == "values":
+                    state = chunk
+                    continue
+                step, now = next(iter(chunk)), time.perf_counter()
                 steps.append({"step": step, "ms": round((now - last) * 1000)})
                 last = now
                 for call in calls:
@@ -250,8 +275,9 @@ def ask(body: AskRequest, request: Request) -> dict:
         log.exception("Answering failed")
         status, detail = error_response(e)
         raise HTTPException(status, detail) from e
-    state = graph.get_state(config).values
-    out = turn(state)
+    rec = record(state, index_name)
+    chats.add(body.thread_id, rec)
+    out = shown(rec)
     if settings.dev_mode:
         out["debug"] = debug_info(state, steps, calls)
     if visitor:  # count answered questions only
@@ -265,10 +291,5 @@ def ask(body: AskRequest, request: Request) -> dict:
 
 @app.get("/api/chat/{thread_id}")
 def chat(thread_id: Annotated[str, Path(pattern=THREAD_ID)]) -> dict:
-    """Every finished turn of a chat, oldest first. An unknown thread_id gives no turns."""
-    graph, _ = pipeline(get_settings().index_name)  # any index's graph reads the same store
-    config = {"configurable": {"thread_id": thread_id}}
-    # The store keeps a snapshot after every step, newest first. A finished question's last
-    # snapshot has nothing left to run; a question that failed halfway has no such snapshot.
-    finished = [s.values for s in graph.get_state_history(config) if not s.next and "answer" in s.values]
-    return {"turns": [turn(values) for values in reversed(finished)]}
+    """Every answered question of a chat, oldest first. An unknown thread_id gives no turns."""
+    return {"turns": [shown(rec) for rec in chat_store().turns(thread_id)]}

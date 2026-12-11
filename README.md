@@ -47,11 +47,15 @@ session gets its own chat, so visitors never see each other's questions.
 - The answer step never sees the past turns, so every answer comes from the Act, not from
   an earlier answer.
 - If step 3 fails, the question is used as typed.
-- Where chats are kept: with `DATABASE_URL` set, in Postgres (LangGraph's `PostgresSaver`),
-  so they survive a server restart and any server process can answer a follow-up. Without
-  it, in memory. A free [Neon](https://neon.tech) database is enough: put its pooled
+- Where chats are kept: with `DATABASE_URL` set, in Postgres, so they survive a server restart
+  and any server process can answer a follow-up. Without it, in memory. One row per answered
+  question in a `chat_turns` table, about 1 KB: the question, the answer, what was searched
+  and cited, and the sources as chunk ids. Their text is already in the index files, so it is
+  looked up when a chat is shown again. Chats older than 30 days are deleted
+  (`CHAT_KEEP_DAYS`). A free [Neon](https://neon.tech) database is enough: put its pooled
   connection string in `.env` and the tables are created on first start.
-- Reloading the page still starts a new chat (a new browser session, a new chat id).
+- In the web page, a reload brings the chat back (the chat id is kept in the browser).
+  The Streamlit app keeps chats in memory, and a reload starts a new one.
 
 **Reranker scoring.** Dense search is fast but rough: the question and each chunk are turned
 into vectors separately and never read together. The reranker is slower but more accurate:
