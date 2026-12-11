@@ -1,7 +1,7 @@
 """Chat with the Income-tax Act, 2025. Answers come only from the Act, with sources.
 
 Run locally:  uv run streamlit run app/streamlit_app.py
-On Streamlit Community Cloud, put GOOGLE_API_KEY and the model names in the app's Secrets.
+On Streamlit Community Cloud, put LLM_API_KEY and the model names in the app's Secrets.
 With DEV_MODE=1 in .env, each answer also shows timings, tokens, prompts and chat memory.
 
 Layout ("Workbench"): left, a table of contents of this chat; middle, every turn in order with
@@ -37,7 +37,7 @@ _secrets_to_env()
 
 # Imported after the secrets are in the environment, because settings are read once.
 from income_tax_agent.config import get_settings  # noqa: E402
-from income_tax_agent.graph.build import build_graph, memory_checkpointer  # noqa: E402
+from income_tax_agent.graph.build import build_graph, memory_checkpointer, postgres_checkpointer  # noqa: E402
 from income_tax_agent.limits import QuestionLimits  # noqa: E402
 from income_tax_agent.llm import (  # noqa: E402
     NotRetryable, QuotaExhausted, get_expand_llm, get_llm, record_llm_calls,
@@ -57,7 +57,7 @@ EXAMPLES = [
 ]
 DISCLAIMER = (
     "AI-written from the Act. It can be wrong or incomplete. Check the sources, or ask a tax "
-    "professional. Don't type personal details: questions go to Google's Gemini API."
+    "professional. Don't type personal details: questions go to the DeepSeek API."
 )
 # Colours and fonts are in .streamlit/config.toml. This is only what the theme can't set.
 # Selectors use our own classes and the st-key-<key> class of keyed containers, not
@@ -139,9 +139,10 @@ def index_label(name: str) -> str:
 
 @st.cache_resource
 def chat_memory():
-    """One store for all chats, each under its visitor's thread id. Lives in RAM, so a server
-    restart forgets everything. Shared by every index, so switching index keeps the chat."""
-    return memory_checkpointer()
+    """One store for all chats, each under its visitor's thread id. In Postgres when
+    DATABASE_URL is set, so chats survive a restart; else in RAM. Shared by every index,
+    so switching index keeps the chat."""
+    return postgres_checkpointer(settings.database_url) if settings.database_url else memory_checkpointer()
 
 
 @st.cache_resource
@@ -263,7 +264,7 @@ def answer_job(messages: list[dict], limits: QuestionLimits, visitor: str | None
 
 def error_text(e: BaseException) -> str:
     if isinstance(e, QuotaExhausted):
-        return "The free daily quota for the AI model is used up. Please try again tomorrow."
+        return "The AI model's usage credit is used up. Please try again later."
     if isinstance(e, NotRetryable):
         return f"The AI model rejected the request: {e}"
     # Rate limits are retried with backoff first; if we still fail, the API is busy.

@@ -1,7 +1,7 @@
 """Question limits for the public app, kept in server memory so a page reload doesn't reset them.
 
 Two limits over a sliding window: one per visitor (by IP address) and one for all visitors
-together, which protects the shared free Gemini quota. A server restart (Streamlit Cloud sleeps
+together, which protects the shared API credit. A server restart (Streamlit Cloud sleeps
 after 12 h without visitors and restarts on every deploy) resets both. Fine for a demo.
 """
 

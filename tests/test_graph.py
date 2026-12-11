@@ -10,7 +10,7 @@ from income_tax_agent.embeddings import FakeEmbeddings
 from income_tax_agent.graph.build import build_graph, memory_checkpointer
 from income_tax_agent.index import build_index
 from income_tax_agent.ingest.chunkers.fixed import FixedSizeChunker
-from income_tax_agent.llm import FakeLLM, GeminiLLM, NotRetryable, QuotaExhausted, record_llm_calls
+from income_tax_agent.llm import ChatLLM, FakeLLM, NotRetryable, QuotaExhausted, record_llm_calls
 from income_tax_agent.prompts import NOT_FOUND, parse_citations, parse_expansions, strip_excerpt_refs
 from income_tax_agent.retrieval.retriever import Retriever
 
@@ -189,7 +189,7 @@ def test_llm_calls_are_logged_with_tokens_and_cache_hits(tmp_path):
         def invoke(self, messages):
             return _Reply("answer", usage)
 
-    llm = _offline_gemini(tmp_path, Chat())
+    llm = _offline_llm(tmp_path, Chat())
     with record_llm_calls() as calls:
         llm.complete("sys", "q")
         llm.complete("sys", "q")
@@ -200,9 +200,9 @@ def test_llm_calls_are_logged_with_tokens_and_cache_hits(tmp_path):
     assert calls[0]["user"] == "q" and calls[0]["reply"] == "answer"
 
 
-def _offline_gemini(tmp_path, chat):
-    llm = GeminiLLM.__new__(GeminiLLM)  # skip __init__: no key or network needed
-    llm.model_name, llm.temperature, llm.thinking_level, llm.cache_dir, llm.api_calls = "m", None, None, tmp_path, 0
+def _offline_llm(tmp_path, chat):
+    llm = ChatLLM.__new__(ChatLLM)  # skip __init__: no key or network needed
+    llm.model_name, llm.temperature, llm.reasoning_effort, llm.cache_dir, llm.api_calls = "m", None, None, tmp_path, 0
     llm._chat = chat
     return llm
 
@@ -215,7 +215,7 @@ def test_llm_cache_avoids_second_call(tmp_path):
             Chat.calls += 1
             return _Reply("answer")
 
-    llm = _offline_gemini(tmp_path, Chat())
+    llm = _offline_llm(tmp_path, Chat())
     assert llm.complete("sys", "q") == "answer"
     assert llm.complete("sys", "q") == "answer"
     assert Chat.calls == 1
@@ -232,24 +232,26 @@ def test_llm_without_cache_calls_every_time(tmp_path):
             Chat.calls += 1
             return _Reply("answer")
 
-    llm = _offline_gemini(tmp_path, Chat())
+    llm = _offline_llm(tmp_path, Chat())
     llm.cache_dir = None
     llm.complete("sys", "q")
     llm.complete("sys", "q")
     assert Chat.calls == 2 and not list(tmp_path.iterdir())
 
 
-def test_llm_stops_at_once_on_daily_quota(tmp_path):
-    from langchain_google_genai.chat_models import GoogleRateLimitError
+def test_llm_stops_at_once_when_balance_is_used_up(tmp_path):
+    import httpx
+    from openai import APIStatusError
 
     class Chat:
         calls = 0
 
         def invoke(self, messages):
             Chat.calls += 1
-            raise GoogleRateLimitError("429 RESOURCE_EXHAUSTED quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+            response = httpx.Response(402, request=httpx.Request("POST", "https://api.deepseek.com"))
+            raise APIStatusError("Insufficient Balance", response=response, body=None)
 
-    llm = _offline_gemini(tmp_path, Chat())
+    llm = _offline_llm(tmp_path, Chat())
     with pytest.raises(QuotaExhausted):
         llm.complete("sys", "q")
     assert Chat.calls == 1  # no pointless retries
@@ -263,7 +265,7 @@ def test_llm_does_not_retry_permanent_errors(tmp_path):
             Chat.calls += 1
             raise ValueError("API key not valid")
 
-    llm = _offline_gemini(tmp_path, Chat())
+    llm = _offline_llm(tmp_path, Chat())
     with pytest.raises(NotRetryable):
         llm.complete("sys", "q")
     assert Chat.calls == 1

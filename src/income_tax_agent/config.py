@@ -1,12 +1,20 @@
 """All settings in one place. Values come from environment variables or `.env`."""
 
+import os
 from functools import lru_cache
 from pathlib import Path
 
+from dotenv import dotenv_values
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Repo root: src/income_tax_agent/config.py -> three levels up.
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+# LangSmith tracing reads LANGSMITH_* from the process environment, not from Settings, so
+# copy them over from .env. Values already set (shell, Streamlit secrets) win.
+for _key, _value in dotenv_values(PROJECT_ROOT / ".env").items():
+    if _key.startswith("LANGSMITH_") and _value:
+        os.environ.setdefault(_key, _value)
 
 
 class Settings(BaseSettings):
@@ -27,17 +35,17 @@ class Settings(BaseSettings):
     strip_footnotes: bool = True
 
     # --- Models ---
-    # Gemini model names change often on the free tier, so they are never hardcoded.
-    google_api_key: str = ""
-    gemini_model: str = ""
-    gemini_judge_model: str = ""
+    # Chat model (DeepSeek API, llm.py). Model names are set in .env, never hardcoded.
+    llm_api_key: str = ""
+    llm_model: str = ""
+    llm_judge_model: str = ""
     llm_cache_dir: Path = PROJECT_ROOT / ".cache/llm"
-    # None = the model's default. Some models ignore temperature (fixed sampling).
-    gemini_temperature: float | None = None
-    # Answer model only (Gemini 3+): "minimal", "low", "medium", "high". Empty = model default.
-    # Flash-Lite without thinking refused 2 of 4 tries at "tax on a 50 lakh salary" although
-    # the rate table was retrieved (2026-10-29).
-    gemini_thinking_level: str | None = None
+    # None = the model's default. Thinking mode ignores temperature.
+    llm_temperature: float | None = None
+    # Answer model only: "none" (no thinking), "low", "high", "max". Empty = model default.
+    # A small model without thinking (Gemini Flash-Lite) refused 2 of 4 tries at "tax on a
+    # 50 lakh salary" although the rate table was retrieved (2026-10-29).
+    llm_reasoning_effort: str | None = None
     embedding_model: str = "BAAI/bge-base-en-v1.5"
     # Added to queries (not passages). BGE recommends it for query -> passage search.
     embedding_query_prefix: str = "Represent this sentence for searching relevant passages: "
@@ -76,8 +84,8 @@ class Settings(BaseSettings):
     # On: dense + expansion + neighbours raised strict hit@1 from 15/22 to 18/22, hit@5 from
     # 20/22 to 21/22 and MRR from 0.76 to 0.87 (eval/results, 2026-10-18). Hybrid gained less.
     expand_queries: bool = True
-    # Empty = GEMINI_MODEL. A small task, so Flash-Lite (the largest free quota) is enough.
-    gemini_expand_model: str = ""
+    # Empty = LLM_MODEL. Runs without thinking (llm.get_expand_llm).
+    llm_expand_model: str = ""
     # How the queries' lists are merged: "max" (best rank in any list; see fusion.py) or "rrf".
     # With RRF, a section that only one rewrite finds at rank 1 was outvoted by chunks that
     # were mediocre for every query (held-out h09: lost). Max keeps it: hybrid dev strict
@@ -103,15 +111,18 @@ class Settings(BaseSettings):
     rerank_rewrite_weight: float = 0.5
 
     # --- App ---
-    # Strangers share one free API quota. Per visitor (IP address) and for all visitors
-    # together, over a sliding window kept in server memory, so a page reload doesn't reset
-    # it (limits.py). Off in dev mode. The total is not shown in the app; the server log
+    # Strangers share one API account, paid per token. Per visitor (IP address) and for all
+    # visitors together, over a sliding window kept in server memory, so a page reload doesn't
+    # reset it (limits.py). Off in dev mode. The total is not shown in the app; the server log
     # prints it after every answer.
     max_questions_per_visitor: int = 20
     max_questions_total: int = 150
     question_window_hours: float = 24
     # Earlier turns used to rewrite a follow-up question (prompts.REWRITE_SYSTEM).
     history_turns: int = 3
+    # Where chats are saved (LangGraph's PostgresSaver), e.g. Neon's pooled connection string.
+    # Empty = in memory, lost on restart.
+    database_url: str = ""
     # Shows timings, token counts, cache hits, prompts and memory under each answer.
     # For local testing only: set DEV_MODE=1 in .env, never in Streamlit Cloud's Secrets.
     dev_mode: bool = False

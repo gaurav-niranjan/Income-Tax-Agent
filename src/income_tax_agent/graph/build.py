@@ -27,19 +27,37 @@ from income_tax_agent.llm import LLM, get_expand_llm, get_llm
 from income_tax_agent.retrieval.retriever import Retriever, get_retriever
 
 
-def memory_checkpointer() -> InMemorySaver:
-    """Keeps every chat in RAM until the process restarts.
+# Our state holds these dataclasses. LangGraph only loads saved types it was told are safe.
+SERDE = JsonPlusSerializer(
+    allowed_msgpack_modules=[
+        ("income_tax_agent.retrieval.retriever", "Hit"),
+        ("income_tax_agent.ingest.chunkers.base", "Chunk"),
+    ]
+)
 
-    The serializer is told our state's dataclasses are safe to load back; LangGraph warns
-    about (and will later block) types it was not told about.
-    """
-    serde = JsonPlusSerializer(
-        allowed_msgpack_modules=[
-            ("income_tax_agent.retrieval.retriever", "Hit"),
-            ("income_tax_agent.ingest.chunkers.base", "Chunk"),
-        ]
+
+def memory_checkpointer() -> InMemorySaver:
+    """Keeps every chat in RAM until the process restarts."""
+    return InMemorySaver(serde=SERDE)
+
+
+def postgres_checkpointer(url: str) -> BaseCheckpointSaver:
+    """Keeps every chat in Postgres, so it survives restarts. Creates the tables if needed."""
+    from langgraph.checkpoint.postgres import PostgresSaver
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+
+    pool = ConnectionPool(
+        url,
+        open=True,
+        # Test a connection before using it: Neon closes idle ones.
+        check=ConnectionPool.check_connection,
+        # The connection settings PostgresSaver needs (prepare_threshold=0: for Neon's pooled URL).
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
     )
-    return InMemorySaver(serde=serde)
+    saver = PostgresSaver(pool, serde=SERDE)
+    saver.setup()
+    return saver
 
 
 def build_graph(

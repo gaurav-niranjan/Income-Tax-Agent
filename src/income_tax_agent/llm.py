@@ -1,9 +1,8 @@
-"""Gemini client with retry on rate limits and a disk cache.
+"""Chat model client (DeepSeek, via langchain-deepseek) with retry on rate limits and a disk cache.
 
-The free tier is small, so:
 - every response is cached on disk, keyed by a hash of (model, temperature, messages).
   Re-running the eval with unchanged prompts makes no API calls.
-- HTTP 429 (rate limit) and 5xx errors are retried with exponential backoff (tenacity).
+- HTTP 429 (rate limit), 5xx and network errors are retried with exponential backoff (tenacity).
   The LangChain client's own retries are switched off so retries happen in one place.
 
 For the app's dev mode, every call can be logged (model, tokens, cache hit, time, prompt)
@@ -69,7 +68,7 @@ def _log_call(
 
 
 def _usage(message) -> dict | None:
-    """Token counts from a LangChain reply. Gemini's output count includes thinking tokens."""
+    """Token counts from a LangChain reply. The output count includes thinking tokens."""
     meta = getattr(message, "usage_metadata", None)
     if not meta:
         return None
@@ -92,7 +91,7 @@ class NotRetryable(Exception):
 
 
 class QuotaExhausted(NotRetryable):
-    """The free tier's *daily* request limit is used up. Retrying within minutes is pointless."""
+    """The API account has no credit left (HTTP 402). Retrying is pointless until it is topped up."""
 
 
 def _cache_key(
@@ -100,58 +99,53 @@ def _cache_key(
     temperature: float | None,
     system: str,
     user: str,
-    thinking: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> str:
-    # The thinking level is added only when set, so entries cached before it existed still match.
+    # The effort is added only when set, so a call without it keeps the plain key.
     payload = json.dumps(
-        [model, temperature, system, user, *([thinking] if thinking else [])],
+        [model, temperature, system, user, *([reasoning_effort] if reasoning_effort else [])],
         ensure_ascii=False,
     )
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-class GeminiLLM:
+class ChatLLM:
     def __init__(
         self,
         model_name: str,
         api_key: str,
         cache_dir: Path | None,
         temperature: float | None = None,
-        thinking_level: str | None = None,
+        reasoning_effort: str | None = None,
     ):
-        # temperature=None uses the model's default. Some Gemini models (e.g. 3.5 Flash-Lite)
-        # use fixed sampling and ignore temperature, so answers can vary between calls.
-        # Reproducible eval runs come from the disk cache, not from temperature.
+        # temperature=None uses the model's default. Thinking mode ignores temperature, so
+        # answers can vary between calls. Reproducible eval runs come from the disk cache.
         # cache_dir=None: no cache. The app uses this for answers, so one bad answer is not
         # repeated for everyone who asks the same question.
         if not model_name:
-            raise ValueError(
-                "GEMINI_MODEL is not set. Add the current free-tier model name to .env."
-            )
+            raise ValueError("LLM_MODEL is not set. Add the model name to .env.")
         if not api_key:
-            raise ValueError("GOOGLE_API_KEY is not set in .env.")
-        from langchain_google_genai import ChatGoogleGenerativeAI
+            raise ValueError("LLM_API_KEY is not set in .env.")
+        from langchain_deepseek import ChatDeepSeek
 
         self.model_name = model_name
         self.temperature = temperature
-        self.thinking_level = thinking_level or None
+        self.reasoning_effort = reasoning_effort or None
         self.cache_dir = cache_dir
         if cache_dir:
             cache_dir.mkdir(parents=True, exist_ok=True)
         options = {} if temperature is None else {"temperature": temperature}
-        if self.thinking_level:  # Gemini 3+: "minimal", "low", "medium" or "high"
-            options["thinking_level"] = self.thinking_level
-        self._chat = ChatGoogleGenerativeAI(
-            model=model_name, google_api_key=api_key, max_retries=0, **options
+        if self.reasoning_effort:  # "none" (no thinking), "low", "high" or "max"
+            options["reasoning_effort"] = self.reasoning_effort
+        self._chat = ChatDeepSeek(
+            model=model_name, api_key=api_key, max_retries=0, **options
         )
-        self.api_calls = (
-            0  # requests that reached Google (cache misses, including retries)
-        )
+        self.api_calls = 0  # requests that reached the API (cache misses, including retries)
 
     def complete(self, system: str, user: str) -> str:
         start = time.perf_counter()
         key = _cache_key(
-            self.model_name, self.temperature, system, user, self.thinking_level
+            self.model_name, self.temperature, system, user, self.reasoning_effort
         )
         path = self.cache_dir / f"{key}.json" if self.cache_dir else None
         cached = bool(path and path.exists())
@@ -188,25 +182,17 @@ class GeminiLLM:
         reraise=True,
     )
     def _call(self, system: str, user: str) -> tuple[str, dict | None]:
-        from langchain_google_genai.chat_models import (
-            GoogleAPIError,
-            GoogleRateLimitError,
-        )
+        from openai import APIConnectionError, InternalServerError, RateLimitError
 
         self.api_calls += 1
         try:
             reply = self._chat.invoke([("system", system), ("human", user)])
             return reply.text, _usage(reply)
-        except GoogleRateLimitError as e:
-            # Per-minute limits clear quickly; per-day limits (quotaId "...PerDay...") do not.
-            if "PerDay" in str(e):
-                raise QuotaExhausted(
-                    f"{self.model_name}: daily free-tier quota used up"
-                ) from e
-            raise  # per-minute 429: worth retrying
-        except GoogleAPIError:
-            raise  # 5xx: worth retrying
+        except (RateLimitError, InternalServerError, APIConnectionError):
+            raise  # 429, 5xx, timeouts and network errors: worth retrying
         except Exception as e:
+            if getattr(e, "status_code", None) == 402:
+                raise QuotaExhausted(f"{self.model_name}: account balance used up") from e
             raise NotRetryable(str(e)) from e
 
 
@@ -240,22 +226,27 @@ class FakeLLM:
 
 
 def get_llm(
-    settings: Settings | None = None, model_name: str | None = None, cache: bool = True
+    settings: Settings | None = None,
+    model_name: str | None = None,
+    cache: bool = True,
+    reasoning_effort: str | None = None,
 ) -> LLM:
-    """The answer model (GEMINI_MODEL with GEMINI_THINKING_LEVEL), or another model by name."""
+    """The answer model (LLM_MODEL with LLM_REASONING_EFFORT), or another model by name
+    with the given reasoning effort (None = the model's default)."""
     settings = settings or get_settings()
     if settings.fake_models:
         return FakeLLM()
-    return GeminiLLM(
-        model_name or settings.gemini_model,
-        settings.google_api_key,
+    return ChatLLM(
+        model_name or settings.llm_model,
+        settings.llm_api_key,
         settings.llm_cache_dir if cache else None,
-        settings.gemini_temperature,
-        None if model_name else settings.gemini_thinking_level,
+        settings.llm_temperature,
+        reasoning_effort if model_name else settings.llm_reasoning_effort,
     )
 
 
 def get_expand_llm(settings: Settings | None = None) -> LLM:
-    """The model that writes search queries (GEMINI_EXPAND_MODEL, else GEMINI_MODEL)."""
+    """The model that writes search queries and rewrites follow-ups (LLM_EXPAND_MODEL, else
+    LLM_MODEL). Small tasks, so thinking is off: faster and cheaper."""
     settings = settings or get_settings()
-    return get_llm(settings, settings.gemini_expand_model or settings.gemini_model)
+    return get_llm(settings, settings.llm_expand_model or settings.llm_model, reasoning_effort="none")
