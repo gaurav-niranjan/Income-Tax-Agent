@@ -120,9 +120,16 @@ class Settings(BaseSettings):
     question_window_hours: float = 24
     # Earlier turns used to rewrite a follow-up question (prompts.REWRITE_SYSTEM).
     history_turns: int = 3
-    # Where chats are saved (LangGraph's PostgresSaver), e.g. Neon's pooled connection string.
-    # Empty = in memory, lost on restart.
+    # Where chats and question limits are saved (chats.py, limits.py), e.g. Neon's pooled
+    # connection string. Empty = in memory, lost on restart.
     database_url: str = ""
+    # Saved chats older than this are deleted.
+    chat_keep_days: int = 30
+    # Web pages on other origins that may call the API (api.py), comma-separated. The default
+    # is the Next.js dev server, so a local run works as is. In production the page and the API
+    # share one domain (CloudFront) and need no permission; allowing localhost is harmless there,
+    # since the API uses no cookies or logins. Empty = none.
+    cors_origins: str = "http://localhost:3000"
     # Shows timings, token counts, cache hits, prompts and memory under each answer.
     # For local testing only: set DEV_MODE=1 in .env, never in Streamlit Cloud's Secrets.
     dev_mode: bool = False

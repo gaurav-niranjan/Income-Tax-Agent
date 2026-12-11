@@ -141,15 +141,44 @@ def build_index(
     return out
 
 
+def load_chunks(name: str, settings: Settings | None = None) -> list[Chunk]:
+    """An index's chunks in document order, without the search store or any model."""
+    settings = settings or get_settings()
+    with (settings.index_dir / name / "chunks.jsonl").open(encoding="utf-8") as f:
+        return [Chunk.from_dict(json.loads(line)) for line in f]
+
+
 def load_index(name: str, embeddings: Embeddings | None = None, settings: Settings | None = None):
     """Return (chunks, chroma store, manifest) for an existing index folder."""
     settings = settings or get_settings()
     folder = settings.index_dir / name
     manifest = json.loads((folder / "manifest.json").read_text())
-    with (folder / "chunks.jsonl").open(encoding="utf-8") as f:
-        chunks = [Chunk.from_dict(json.loads(line)) for line in f]
     store = _chroma(folder / "chroma", embeddings or get_embeddings(settings))
-    return chunks, store, manifest
+    return load_chunks(name, settings), store, manifest
+
+
+def available_indexes(settings: Settings | None = None) -> list[str]:
+    """Index folders on disk, the configured default first. A folder counts once it has a manifest."""
+    settings = settings or get_settings()
+    found = sorted(p.parent.name for p in settings.index_dir.glob("*/manifest.json"))
+    return sorted(found, key=lambda name: name != settings.index_name)
+
+
+def index_label(name: str, settings: Settings | None = None) -> str:
+    """A plain description for visitors, e.g. "Structured chunks (experiment)", from the manifest."""
+    settings = settings or get_settings()
+    try:
+        chunker = json.loads((settings.index_dir / name / "manifest.json").read_text())["chunker"]
+    except (OSError, ValueError, KeyError):
+        return name
+    if chunker.get("type") == "structured":
+        label = "Structured chunks: sections, sub-sections, table rows"
+    elif chunker.get("type") == "fixed":
+        label = f"Fixed {chunker['size']:,}-character chunks" if "size" in chunker else "Fixed-size chunks"
+        label += " + section titles" if chunker.get("search_prefix") else ""
+    else:
+        label = name
+    return label + (" (default)" if name == settings.index_name else " (experiment)")
 
 
 def main() -> None:

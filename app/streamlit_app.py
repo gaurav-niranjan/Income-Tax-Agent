@@ -9,7 +9,6 @@ the input at the end; right, the search settings and the sources of ONE answer, 
 """
 
 import hashlib
-import json
 import math
 import os
 import time
@@ -37,7 +36,8 @@ _secrets_to_env()
 
 # Imported after the secrets are in the environment, because settings are read once.
 from income_tax_agent.config import get_settings  # noqa: E402
-from income_tax_agent.graph.build import build_graph, memory_checkpointer, postgres_checkpointer  # noqa: E402
+from income_tax_agent.graph.build import build_graph, memory_checkpointer  # noqa: E402
+from income_tax_agent.index import available_indexes, index_label  # noqa: E402
 from income_tax_agent.limits import QuestionLimits  # noqa: E402
 from income_tax_agent.llm import (  # noqa: E402
     NotRetryable, QuotaExhausted, get_expand_llm, get_llm, record_llm_calls,
@@ -115,34 +115,12 @@ div:has(> .st-key-left), div:has(> .st-key-right), div:has(> .st-key-flow) { hei
 settings = get_settings()
 
 
-def available_indexes() -> list[str]:
-    """Index folders on disk, the configured default first. A folder counts once it has a manifest."""
-    found = sorted(p.parent.name for p in settings.index_dir.glob("*/manifest.json"))
-    return sorted(found, key=lambda name: name != settings.index_name)
-
-
-def index_label(name: str) -> str:
-    """A plain description for visitors, e.g. "Structured chunks (experiment)", from the manifest."""
-    try:
-        chunker = json.loads((settings.index_dir / name / "manifest.json").read_text())["chunker"]
-    except (OSError, ValueError, KeyError):
-        return name
-    if chunker.get("type") == "structured":
-        label = "Structured chunks: sections, sub-sections, table rows"
-    elif chunker.get("type") == "fixed":
-        label = f"Fixed {chunker['size']:,}-character chunks" if "size" in chunker else "Fixed-size chunks"
-        label += " + section titles" if chunker.get("search_prefix") else ""
-    else:
-        label = name
-    return label + (" (default)" if name == settings.index_name else " (experiment)")
-
-
 @st.cache_resource
 def chat_memory():
-    """One store for all chats, each under its visitor's thread id. In Postgres when
-    DATABASE_URL is set, so chats survive a restart; else in RAM. Shared by every index,
-    so switching index keeps the chat."""
-    return postgres_checkpointer(settings.database_url) if settings.database_url else memory_checkpointer()
+    """One store for all chats, each under its visitor's thread id, in RAM. Shared by every
+    index, so switching index keeps the chat. (The API saves chats in Postgres; this app is
+    replaced by the Next.js page.)"""
+    return memory_checkpointer()
 
 
 @st.cache_resource
